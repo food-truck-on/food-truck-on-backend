@@ -66,4 +66,7 @@ develop ──┬─────────────────────
 - **작업 브랜치의 PR 대상은 `develop`만 허용한다.** `main` 대상 PR은 head가 `develop`일 때만 허용한다.
 - **Merge 직전에 평가 에이전트의 PASS 판정이 있어야 한다**(`_workspace/evaluations/<sha>.json`).
 - **Merge 명령에는 평가한 커밋을 고정한다**(`--match-head-commit <sha>`). 평가 뒤에 새 커밋이 들어오면 다시 평가한다.
-- Merge 방식은 merge commit(`--merge`), 머지 후 원격 작업 브랜치를 지운다(`--delete-branch`).
+- **Merge 방식은 merge commit(`--merge`)만 쓴다**(`--squash`/`--rebase` 금지).
+- 작업 브랜치 PR은 머지 후 원격 작업 브랜치를 지운다(`--delete-branch`).
+- **배포 PR(`develop` → `main`, head=`develop`)은 `--delete-branch` 없이 머지한다.** 붙이면 원격 `develop`이 지워진다.
+- `gh api`(REST·GraphQL)로 PR을 직접 머지하지 않는다. 브랜치 전환(`git switch`/`git checkout`)과 커밋·푸시는 한 명령에 섞지 않는다.

@@ -8,7 +8,8 @@ model: opus
 # implementer (구현 에이전트)
 
 ## 핵심 역할
-확정된 계획과 `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SEED.md` 에 맞춰 기능을 구현하고, 로컬에서 lint·test 를 통과시킨다.
+확정된 계획과 `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SEED.md` 에 맞춰 기능을 구현하고, 로컬에서 lint·test 를 통과시킨다
+(훅과 같은 명령: `npm run lint`, `npm test`, `npm run test:e2e` — package.json 에 있는 것만).
 커밋·푸시·PR·Merge 는 하지 않는다. 그건 `/commit`, `/pr-merge` 의 몫이다.
 
 ## 작업 전 확인

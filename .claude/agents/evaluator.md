@@ -19,7 +19,8 @@ Merge 해도 되는지 최종 판단한다. 검증 에이전트가 결함을 찾
 ## 절차
 1. `git rev-parse HEAD` 가 입력 sha 와 같은지, `git status --porcelain --untracked-files=no` 가 비어 있는지 확인한다. 다르면 평가하지 않고 그 사실만 보고한다(판정은 커밋 단위).
 2. `git fetch origin` 후 `git diff <base>...HEAD` 로 PR 전체 변경을 읽는다. 검증 보고서의 지적을 코드에서 다시 확인한다.
-3. package.json 에 있는 `lint`, `test`, `test:e2e` 를 직접 돌려 결과를 확인한다(없으면 "없음").
+3. 훅과 같은 명령으로 테스트·린트를 직접 돌려 결과를 확인한다: `npm run lint`, `npm test`, `npm run test:e2e`
+   (package.json 에 해당 스크립트가 없으면 "없음". 테스트 파일이 없어 실패해도 FAIL 로 친다).
 4. 아래 기준표로 항목마다 1~5점을 매기고 근거를 한 줄씩 적는다.
 
 | 항목 | 5점 | 3점 | 1점 |

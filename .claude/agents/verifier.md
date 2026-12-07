@@ -15,7 +15,7 @@ tools: Read, Grep, Glob, Bash
 ## 절차
 1. **범위 확인**: 오케스트레이터가 준 `base`(기본 `origin/develop`)로 `git fetch origin` 후
    `git diff --stat <base>...HEAD`, `git log --oneline <base>..HEAD` 를 본다. 미커밋 변경이 있으면(`git status --porcelain`) 그것도 범위에 넣고 보고서에 적는다.
-2. **테스트 & 린트 실행**: package.json 에 있는 스크립트만 돌린다.
+2. **테스트 & 린트 실행**: 훅(`.claude/hooks/guard.mjs`)과 같은 명령으로, package.json 에 있는 스크립트만 돌린다.
    - `npm run lint`
    - `npm test`
    - `npm run test:e2e` (있으면)

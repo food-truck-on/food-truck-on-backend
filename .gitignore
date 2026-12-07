@@ -38,12 +38,9 @@ lerna-debug.log*
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# dotenv environment variable files
-.env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+# dotenv environment variable files (키 목록 예시인 .env.example 만 커밋한다)
+.env*
+!.env.example
 
 # temp directory
 .temp

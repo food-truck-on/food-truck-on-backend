@@ -37,6 +37,18 @@ describe('App (e2e)', () => {
     });
   });
 
+  it('기본 본문 한도(100KB)를 넘는 JSON 은 413 PAYLOAD_TOO_LARGE 공통 에러 형식으로 답한다', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/health')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ data: 'a'.repeat(200 * 1024) }));
+
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: expect.any(String) },
+    });
+  });
+
   it('GET /api/docs 에서 Swagger UI 가 열린다', async () => {
     const res = await request(app.getHttpServer()).get('/api/docs');
 

@@ -57,3 +57,9 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Claude 하네스 작업 산출물 (평가 판정 등, 공유하지 않음)
+_workspace/
+
+# 개인 Claude 설정
+.claude/settings.local.json

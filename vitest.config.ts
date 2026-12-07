@@ -16,6 +16,12 @@ export default defineConfig({
       JWT_ACCESS_SECRET: 'test-jwt-access-secret-0123456789ab',
       JWT_ACCESS_EXPIRES_IN: '1h',
       REFRESH_TOKEN_TTL_DAYS: '14',
+      // OAuth 제공자에는 접속하지 않는다(테스트는 가짜 fetch·가짜 클라이언트를 쓴다).
+      KAKAO_CLIENT_ID: 'test-kakao-client-id',
+      KAKAO_CLIENT_SECRET: 'test-kakao-client-secret',
+      GOOGLE_CLIENT_ID: 'test-google-client-id',
+      GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+      OAUTH_REDIRECT_URI: 'http://localhost:5173/login/callback',
     },
   },
 });

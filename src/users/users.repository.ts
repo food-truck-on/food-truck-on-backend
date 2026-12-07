@@ -27,6 +27,21 @@ interface SupabaseErrorLike {
   code?: string;
 }
 
+/** PostgreSQL unique_violation */
+const UNIQUE_VIOLATION = '23505';
+
+/**
+ * 같은 (provider, provider_id) 사용자가 이미 있어 가입(INSERT)이 거절됨.
+ * 동시 로그인 경쟁에서 생긴다. 호출자가 기존 사용자를 다시 조회해 처리한다.
+ * DB 오류 원문은 담지 않는다.
+ */
+export class UserAlreadyExistsError extends Error {
+  constructor() {
+    super('이미 가입된 사용자입니다.');
+    this.name = 'UserAlreadyExistsError';
+  }
+}
+
 export function toUser(row: UserRow): User {
   return {
     id: Number(row.id),
@@ -80,6 +95,7 @@ export class UsersRepository {
     return data ? toUser(data as UserRow) : null;
   }
 
+  /** 같은 (provider, provider_id) 사용자가 이미 있으면 UserAlreadyExistsError. */
   async create(input: CreateUserInput): Promise<User> {
     const { data, error } = await this.client
       .from(TABLE)
@@ -91,6 +107,10 @@ export class UsersRepository {
       .select('*')
       .single();
     if (error) {
+      if (error.code === UNIQUE_VIOLATION) {
+        this.logger.warn('users.create: 이미 가입된 (provider, provider_id)');
+        throw new UserAlreadyExistsError();
+      }
       throw this.fail('create', error);
     }
     return toUser(data as UserRow);

@@ -1,42 +1,94 @@
 # API 명세서
 
-> 푸드트럭 위치 등록 앱 / Node.js + MVP 패턴
-> Base URL: `/api/v1`
-> 인증: Bearer Token (JWT)
-
----
-
 ## 목차
-1. [인증 (Auth)](#1-인증-auth)
-2. [푸드트럭 (FoodTruck)](#2-푸드트럭-foodtruck)
-3. [위치 (Location)](#3-위치-location)
-4. [메뉴 (Menu)](#4-메뉴-menu)
-   - [4-6. 메뉴 품절 토글](#4-6-메뉴-품절-토글)
-5. [영업 세션 (Session)](#5-영업-세션-session)
-6. [손님 화면 (Customer)](#6-손님-화면-customer)
-7. [알림 (Notification)](#7-알림-notification)
+
+
+| ID                                                  | Method | Path                                                      | 설명              |
+| --------------------------------------------------- | ------ | --------------------------------------------------------- | --------------- |
+| [AUTH-1](#auth-1-소셜-로그인)                            | POST   | `/api/v1/auth/social`                                     | 소셜 로그인          |
+| [AUTH-2](#auth-2-리프레시-토큰-재발급)                       | POST   | `/api/v1/auth/refresh`                                    | 리프레시 토큰 재발급     |
+| [AUTH-3](#auth-3-로그아웃)                              | POST   | `/api/v1/auth/logout`                                     | 로그아웃            |
+| [AUTH-4](#auth-4-회원탈퇴)                              | DELETE | `/api/v1/users/me`                                        | 회원탈퇴            |
+| [FOOD-TRUCK-1](#food-truck-1-내-푸드트럭-조회)             | GET    | `/api/v1/food-trucks/me`                                  | 내 푸드트럭 조회       |
+| [FOOD-TRUCK-2](#food-truck-2-푸드트럭-등록)               | POST   | `/api/v1/food-trucks`                                     | 푸드트럭 등록         |
+| [LOCATION-1](#location-1-자주-가는-장소-목록-조회)            | GET    | `/api/v1/food-trucks/:foodTruckId/locations`              | 자주 가는 장소 목록 조회  |
+| [LOCATION-2](#location-2-자주-가는-장소-추가)               | POST   | `/api/v1/food-trucks/:foodTruckId/locations`              | 자주 가는 장소 추가     |
+| [LOCATION-3](#location-3-자주-가는-장소-삭제)               | DELETE | `/api/v1/food-trucks/:foodTruckId/locations/:locationId`  | 자주 가는 장소 삭제     |
+| [LOCATION-4](#location-4-오늘-세션-위치-설정)               | PUT    | `/api/v1/sessions/:sessionId/location`                    | 오늘 세션 위치 설정     |
+| [MENU-1](#menu-1-메뉴-목록-조회)                          | GET    | `/api/v1/food-trucks/:foodTruckId/menus`                  | 메뉴 목록 조회        |
+| [MENU-2](#menu-2-메뉴-추가)                             | POST   | `/api/v1/food-trucks/:foodTruckId/menus`                  | 메뉴 추가           |
+| [MENU-3](#menu-3-메뉴-수정)                             | PUT    | `/api/v1/food-trucks/:foodTruckId/menus/:menuId`          | 메뉴 수정           |
+| [MENU-4](#menu-4-메뉴-삭제)                             | DELETE | `/api/v1/food-trucks/:foodTruckId/menus/:menuId`          | 메뉴 삭제           |
+| [MENU-5](#menu-5-어제-메뉴-가져오기)                        | POST   | `/api/v1/sessions/:sessionId/menus/import-yesterday`      | 어제 메뉴 가져오기      |
+| [MENU-6](#menu-6-메뉴-품절-토글)                          | PUT    | `/api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out` | 메뉴 품절 토글        |
+| [STORE-SESSION-1](#store-session-1-오늘의-세션-조회-혹은-생성) | GET    | `/api/v1/food-trucks/:foodTruckId/sessions/today`         | 오늘의 세션 조회 혹은 생성 |
+| [STORE-SESSION-2](#store-session-2-오픈하기)            | POST   | `/api/v1/sessions/:sessionId/open`                        | 오픈하기            |
+| [STORE-SESSION-3](#store-session-3-영업종료)            | POST   | `/api/v1/sessions/:sessionId/close`                       | 영업종료            |
+| [CUSTOMER-1](#customer-1-내-주변-푸드트럭-목록-조회)           | GET    | `/api/v1/customer/food-trucks/nearby`                     | 내 주변 푸드트럭 목록 조회 |
+| [CUSTOMER-2](#customer-2-내-주변-푸드트럭-상세-조회)           | GET    | `/api/v1/customer/food-trucks/:shareSlug`                 | 내 주변 푸드트럭 상세 조회 |
+| [NOTIFICATION-1](#notification-1-오픈-알림-구독)          | POST   | `/api/v1/customer/food-trucks/:foodTruckId/subscribe`     | 오픈 알림 구독        |
+| [NOTIFICATION-2](#notification-2-주변-트럭-오픈-알림-구독)    | POST   | `/api/v1/customer/notifications/nearby`                   | 주변 트럭 오픈 알림 구독  |
+
 
 ---
 
 ## 1. 인증 (Auth)
 
-> 별도의 역할 선택 단계는 없다. 로그인한 사용자가 푸드트럭을 등록하면 자동으로 사장님(소유자)이 되고,
-> 손님 화면 API는 인증이 필요 없다.
+### 인증 공통
 
-### 1-1. 소셜 로그인
+- 로그인은 사장님만 한다. 손님 화면 API(`CUSTOMER-*`)는 인증이 필요 없다.
+- 인증이 필요한 API는 `Authorization: Bearer <access_token>` 헤더로 호출한다. 토큰은 쿠키가 아니라 응답 본문으로 내려준다.
+- 실패 응답은 공통 형식을 따른다. 프론트는 `error.code`로 상황을 구분한다.
+
+```json
+{
+  "error": {
+    "code": "UNAUTHORIZED",
+    "message": "string"
+  }
+}
+```
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | 요청 값이 형식에 맞지 않음 |
+| 401 | `UNAUTHORIZED` | 토큰·인가 코드가 없거나 유효하지 않거나 만료됨 |
+| 403 | `FORBIDDEN` | 인증은 됐지만 해당 리소스의 소유자(사장님)가 아님 |
+| 404 | `NOT_FOUND` | 대상 리소스가 없음 |
+| 409 | `CONFLICT` | 현재 리소스 상태와 충돌함(중복 등) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 |
+
+---
+
+### AUTH-1. 소셜 로그인
+
 ```
 POST /api/v1/auth/social
 ```
 
+> 인증 불필요
+>
+> **흐름 (Authorization Code 방식)**
+> 1. 프론트가 카카오·구글 인증 페이지로 보낸다.
+> 2. 인증 페이지가 프론트 `/login/callback?provider=kakao&code=...` 로 돌려보낸다.
+> 3. 프론트가 받은 `code`를 이 API의 `provider_token`으로 넘긴다.
+> 4. 백엔드가 `code`를 제공자 토큰으로 교환하고(client secret은 백엔드만 보관), 사용자를 조회·생성한 뒤 자체 JWT를 발급한다.
+>
+> - `provider_token`은 제공자 access token이 아니라 **OAuth 인가 코드(`code`)** 다. 한 번 쓰면 다시 쓸 수 없다.
+> - 토큰 교환에 쓰는 `redirect_uri`는 프론트 `/login/callback` 주소이며, 백엔드 환경 변수로 관리한다.
+> - 사용자가 인증 페이지에서 동의하지 않은 경우(`error=access_denied`)는 프론트가 처리하므로 이 API를 호출하지 않는다.
+
 **Request Body**
+
 ```json
 {
   "provider": "kakao | google",
-  "provider_token": "string"
+  "provider_token": "string (OAuth 인가 코드)"
 }
 ```
 
 **Response 200**
+
 ```json
 {
   "access_token": "string",
@@ -49,15 +101,32 @@ POST /api/v1/auth/social
 }
 ```
 
+> `is_new_user`가 `true`면 이번 요청에서 가입된 사용자다. 프론트는 MVP에서 신규·기존 구분 없이 사장님 홈으로 보낸다.
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `provider`가 `kakao`·`google`이 아니거나 `provider_token`이 비어 있음 |
+| 401 | `UNAUTHORIZED` | 인가 코드가 유효하지 않거나 이미 사용됨 |
+
 ---
 
-### 1-2. 토큰 재발급
+### AUTH-2. 리프레시 토큰 재발급
+
+
+
 ```
 POST /api/v1/auth/refresh
 ```
-> 인증 불필요 (refresh_token 으로 검증)
+
+> 인증 불필요 (refresh_token으로 검증)
+>
+> - 기존 refresh_token은 무효화되고 새로운 refresh_token이 발급된다 (rotation).
+> - 다른 기기에서 재발급하면 이전 토큰은 만료된다. 즉 이전 기기는 자동 로그아웃된다.
 
 **Request Body**
+
 ```json
 {
   "refresh_token": "string"
@@ -65,58 +134,84 @@ POST /api/v1/auth/refresh
 ```
 
 **Response 200**
+
 ```json
 {
   "access_token": "string",
   "refresh_token": "string"
 }
 ```
-> 기존 refresh_token 은 무효화되고 새 토큰이 발급된다 (rotation).
-> refresh_token 은 User 레코드에 유저당 1개만 저장되므로, 다른 기기에서 로그인/재발급하면 이전 토큰은 만료된다.
 
 **에러**
-| HTTP Status | 설명 |
-|------------|------|
-| 401 | refresh_token 이 유효하지 않거나 만료됨 |
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | refresh_token이 유효하지 않거나 만료됨, 또는 다른 기기 재발급으로 무효화됨 |
 
 ---
 
-### 1-3. 로그아웃
+### AUTH-3. 로그아웃
+
 ```
 POST /api/v1/auth/logout
 ```
-> 인증 필요
 
-**Response 204** (No Content)
-> User 의 refresh_token_hash 를 NULL 로 만들어 무효화한다.
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> User의 `refresh_token_hash`를 `NULL`로 만들어 무효화한다.
+>
+> - 프론트는 이 API가 성공한 **뒤에** 브라우저의 세션을 지운다.
+> - 401은 서버 쪽에서 이미 로그아웃된 것과 같아서, 프론트는 실패로 보이지 않고 그대로 로그아웃을 마친다. 따라서 만료·무효 토큰에는 반드시 401 `UNAUTHORIZED`로 답한다.
+
+**Request Body** 없음
+
+**Response 204** No Content
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 (프론트는 로그아웃 완료로 처리) |
 
 ---
 
-### 1-4. 회원 탈퇴
+### AUTH-4. 회원탈퇴
+
 ```
 DELETE /api/v1/users/me
 ```
-> 인증 필요
 
-**Response 204** (No Content)
-> 사용자를 탈퇴 처리하고(soft delete, deleted_at 기록 + refresh_token 무효화), 보유한 푸드트럭·세션·메뉴를 함께 삭제한다.
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+
+**Request Body** 없음
+
+**Response 204** No Content
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
 
 ---
 
 ## 2. 푸드트럭 (FoodTruck)
 
-### 2-1. 내 푸드트럭 조회
+### FOOD-TRUCK-1. 내 푸드트럭 조회
+
 ```
 GET /api/v1/food-trucks/me
 ```
-> 인증 필요 (사장님)
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "id": 1,
   "name": "타코야끼 달인",
-  "share_url": "https://오늘어디서팔아요.kr/tk-달인-오늘",
+  "share_url": "https://......",
   "today_session": {
     "status": "preparing | open | closed",
     "location_label": "행복아파트 정문 앞",
@@ -127,13 +222,14 @@ GET /api/v1/food-trucks/me
 
 ---
 
-### 2-2. 푸드트럭 등록
+### FOOD-TRUCK-2. 푸드트럭 등록
+
 ```
 POST /api/v1/food-trucks
 ```
-> 인증 필요 (사장님)
 
 **Request Body**
+
 ```json
 {
   "name": "타코야끼 달인"
@@ -141,11 +237,12 @@ POST /api/v1/food-trucks
 ```
 
 **Response 201**
+
 ```json
 {
   "id": 1,
   "name": "타코야끼 달인",
-  "share_url": "https://오늘어디서팔아요.kr/tk-달인-오늘"
+  "share_url": "https://......"
 }
 ```
 
@@ -153,13 +250,16 @@ POST /api/v1/food-trucks
 
 ## 3. 위치 (Location)
 
-### 3-1. 자주 가는 장소 목록 조회
+### LOCATION-1. 자주 가는 장소 목록 조회
+
 ```
 GET /api/v1/food-trucks/:foodTruckId/locations
 ```
-> 인증 필요 (사장님)
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 [
   {
@@ -181,13 +281,14 @@ GET /api/v1/food-trucks/:foodTruckId/locations
 
 ---
 
-### 3-2. 자주 가는 장소 추가
+### LOCATION-2. 자주 가는 장소 추가
+
 ```
 POST /api/v1/food-trucks/:foodTruckId/locations
 ```
-> 인증 필요 (사장님)
 
 **Request Body**
+
 ```json
 {
   "name": "행복아파트 정문",
@@ -198,6 +299,7 @@ POST /api/v1/food-trucks/:foodTruckId/locations
 ```
 
 **Response 201**
+
 ```json
 {
   "id": 1,
@@ -210,23 +312,26 @@ POST /api/v1/food-trucks/:foodTruckId/locations
 
 ---
 
-### 3-3. 자주 가는 장소 삭제
+### LOCATION-3. 자주 가는 장소 삭제
+
 ```
 DELETE /api/v1/food-trucks/:foodTruckId/locations/:locationId
 ```
-> 인증 필요 (사장님)
 
-**Response 204** (No Content)
+**Request Body** 없음
+
+**Response 204** No Content
 
 ---
 
-### 3-4. 오늘 세션 위치 설정
+### LOCATION-4. 오늘 세션 위치 설정
+
 ```
-PATCH /api/v1/sessions/:sessionId/location
+PUT /api/v1/sessions/:sessionId/location
 ```
-> 인증 필요 (사장님)
 
 **Request Body**
+
 ```json
 {
   "location_id": 1,
@@ -237,6 +342,7 @@ PATCH /api/v1/sessions/:sessionId/location
 ```
 
 **Response 200**
+
 ```json
 {
   "session_id": 1,
@@ -250,13 +356,16 @@ PATCH /api/v1/sessions/:sessionId/location
 
 ## 4. 메뉴 (Menu)
 
-### 4-1. 메뉴 목록 조회
+### MENU-1. 메뉴 목록 조회
+
 ```
 GET /api/v1/food-trucks/:foodTruckId/menus
 ```
-> 인증 필요 (사장님)
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 [
   {
@@ -264,7 +373,6 @@ GET /api/v1/food-trucks/:foodTruckId/menus
     "name": "타코야끼 8알",
     "price": 5000,
     "is_sold_out": false,
-    "sold_out_date": null,
     "is_active": true
   },
   {
@@ -272,22 +380,21 @@ GET /api/v1/food-trucks/:foodTruckId/menus
     "name": "타코야끼 12알",
     "price": 7000,
     "is_sold_out": false,
-    "sold_out_date": null,
     "is_active": true
   }
 ]
 ```
-> `sold_out_date`가 오늘(KST) 날짜가 아니면 서버가 자동으로 `is_sold_out: false`로 내려줍니다. (당일에만 품절 유지, 다음날 자동 해제)
 
 ---
 
-### 4-2. 메뉴 추가
+### MENU-2. 메뉴 추가
+
 ```
 POST /api/v1/food-trucks/:foodTruckId/menus
 ```
-> 인증 필요 (사장님)
 
 **Request Body**
+
 ```json
 {
   "name": "새 메뉴",
@@ -296,65 +403,71 @@ POST /api/v1/food-trucks/:foodTruckId/menus
 ```
 
 **Response 201**
+
 ```json
 {
   "id": 3,
   "name": "새 메뉴",
   "price": 5000,
   "is_sold_out": false,
-  "sold_out_date": null,
   "is_active": true
 }
 ```
 
 ---
 
-### 4-3. 메뉴 수정
+### MENU-3. 메뉴 수정
+
 ```
-PATCH /api/v1/food-trucks/:foodTruckId/menus/:menuId
+PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId
 ```
-> 인증 필요 (사장님)
-> 이름/가격/활성화 여부 수정용. 품절 여부 변경은 4-6 메뉴 품절 토글 API를 사용하세요.
 
 **Request Body**
+
 ```json
 {
   "name": "타코야끼 8알",
-  "price": 5500
+  "price": 5500,
+  "is_sold_out": true
 }
 ```
 
 **Response 200**
+
 ```json
 {
   "id": 1,
   "name": "타코야끼 8알",
   "price": 5500,
-  "is_sold_out": false,
-  "sold_out_date": null,
+  "is_sold_out": true,
   "is_active": true
 }
 ```
 
 ---
 
-### 4-4. 메뉴 삭제
+### MENU-4. 메뉴 삭제
+
 ```
 DELETE /api/v1/food-trucks/:foodTruckId/menus/:menuId
 ```
-> 인증 필요 (사장님)
 
-**Response 204** (No Content)
+**Request Body** 없음
+
+**Response 204** No Content
 
 ---
 
-### 4-5. 어제 메뉴 불러오기
+### MENU-5. 어제 메뉴 가져오기
+
 ```
 POST /api/v1/sessions/:sessionId/menus/import-yesterday
 ```
-> 인증 필요 (사장님)
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "imported_count": 3,
@@ -368,19 +481,21 @@ POST /api/v1/sessions/:sessionId/menus/import-yesterday
 
 ---
 
-### 4-6. 메뉴 품절 토글
+### MENU-6. 메뉴 품절 토글
+
 ```
-PATCH /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
+PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
 ```
-> 인증 필요 (사장님)
-> 현재 품절 상태를 반전(toggle)시킵니다. Request Body가 없습니다.
+
+> 품절 상태만 반전시킨다.
 >
-> **동작 방식**
-> - 품절 아님 → 품절: `is_sold_out = true`, `sold_out_date = 오늘(KST)`로 저장
-> - 품절 → 품절 아님: `is_sold_out = false`, `sold_out_date = null`로 저장
-> - 품절은 **당일까지만 유지**되며, 날짜가 바뀌면(자정 KST 기준) 자동으로 해제됩니다. 즉 `sold_out_date`가 오늘이 아닌 상태로 조회/토글되면 서버가 먼저 `is_sold_out = false`로 리셋한 뒤 처리합니다.
+> - 품절로 변경: `is_sold_out = true`, `sold_out_date = 오늘`
+> - 품절 해제: `is_sold_out = false`, `sold_out_date = null`
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "id": 1,
@@ -390,27 +505,22 @@ PATCH /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
 }
 ```
 
-**Response 200 (해제된 경우)**
-```json
-{
-  "id": 1,
-  "name": "타코야끼 8알",
-  "is_sold_out": false,
-  "sold_out_date": null
-}
-```
-
 ---
 
-## 5. 영업 세션 (Session)
+## 5. 영업 세션 (Store Session)
 
-### 5-1. 오늘 세션 조회 혹은 세션
+### STORE-SESSION-1. 오늘의 세션 조회 혹은 생성
+
 ```
 GET /api/v1/food-trucks/:foodTruckId/sessions/today
 ```
-> 인증 필요 (사장님)
+
+> 오늘 세션이 있으면 조회하고, 없으면 생성해서 반환한다.
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "id": 1,
@@ -426,14 +536,18 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 
 ---
 
-### 5-2. 오픈하기
+### STORE-SESSION-2. 오픈하기
+
 ```
 POST /api/v1/sessions/:sessionId/open
 ```
-> 인증 필요 (사장님)
-> 위치와 메뉴가 모두 설정된 경우에만 가능
+
+> 위치와 메뉴가 모두 설정된 경우에만 오픈할 수 있다.
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "id": 1,
@@ -445,13 +559,16 @@ POST /api/v1/sessions/:sessionId/open
 
 ---
 
-### 5-3. 영업 종료
+### STORE-SESSION-3. 영업종료
+
 ```
 POST /api/v1/sessions/:sessionId/close
 ```
-> 인증 필요 (사장님)
+
+**Request Body** 없음
 
 **Response 200**
+
 ```json
 {
   "id": 1,
@@ -463,20 +580,26 @@ POST /api/v1/sessions/:sessionId/close
 
 ## 6. 손님 화면 (Customer)
 
-### 6-1. 내 주변 푸드트럭 목록 조회
+### CUSTOMER-1. 내 주변 푸드트럭 목록 조회
+
 ```
 GET /api/v1/customer/food-trucks/nearby
 ```
+
 > 인증 불필요
 
-**Query Parameters**
-| 파라미터 | 타입 | 필수 | 설명 |
-|---------|------|------|------|
-| lat | number | Y | 현재 위도 |
-| lng | number | Y | 현재 경도 |
-| radius | number | N | 반경 (m, 기본값: 1000) |
+**Query Parameter**
+
+
+| 이름       | 필수  | 설명                |
+| -------- | --- | ----------------- |
+| `lat`    | O   | 현재 위도             |
+| `lng`    | O   | 현재 경도             |
+| `radius` | X   | 반경(m), 기본값 `1000` |
+
 
 **Response 200**
+
 ```json
 {
   "total": 4,
@@ -484,6 +607,7 @@ GET /api/v1/customer/food-trucks/nearby
   "food_trucks": [
     {
       "id": 1,
+      "share_slug": "takoyaki-dalin",
       "name": "타코야끼 달인",
       "status": "preparing",
       "location_label": "행복아파트 정문 앞",
@@ -495,6 +619,7 @@ GET /api/v1/customer/food-trucks/nearby
     },
     {
       "id": 2,
+      "share_slug": "street-tteokbokki",
       "name": "길거리 떡볶이",
       "status": "open",
       "location_label": "중앙공원 주차장 입구",
@@ -508,15 +633,29 @@ GET /api/v1/customer/food-trucks/nearby
 }
 ```
 
+> `share_slug`는 트럭마다 고유한 공유 식별자다. 목록에서 트럭을 누르면 이 값으로 [CUSTOMER-2](#customer-2-내-주변-푸드트럭-상세-조회) `GET /api/v1/customer/food-trucks/:shareSlug`를 호출하거나 공유 페이지 `/t/:slug`로 이동한다.
+
 ---
 
-### 6-2. 푸드트럭 상세 조회 (공유 URL 기반)
+### CUSTOMER-2. 내 주변 푸드트럭 상세 조회
+
 ```
 GET /api/v1/customer/food-trucks/:shareSlug
 ```
+
 > 인증 불필요
 
+**Query Parameter**
+
+| 이름    | 필수 | 설명                                         |
+| ----- | -- | ------------------------------------------ |
+| `lat` | X  | 현재 위도. `lng`와 함께 보낼 때만 `distance_m`을 계산한다 |
+| `lng` | X  | 현재 경도. `lat`와 함께 보낼 때만 `distance_m`을 계산한다 |
+
+**Request Body** 없음
+
 **Response 200**
+
 ```json
 {
   "id": 1,
@@ -536,75 +675,49 @@ GET /api/v1/customer/food-trucks/:shareSlug
 }
 ```
 
+> `lat`·`lng`를 보내지 않으면 `distance_m`은 `null`이다.
+
 ---
 
 ## 7. 알림 (Notification)
 
-### 7-1. 오픈 알림 구독
+> Notion에 경로만 있고 요청·응답 상세는 아직 작성되지 않았다.
+
+### NOTIFICATION-1. 오픈 알림 구독
+
 ```
 POST /api/v1/customer/food-trucks/:foodTruckId/subscribe
 ```
-> 인증 불필요
 
-**Request Body**
-```json
-{
-  "device_token": "string"
-}
-```
-
-**Response 201**
-```json
-{
-  "food_truck_id": 1,
-  "subscribed": true
-}
-```
+**Request / Response** 미정
 
 ---
 
-### 7-2. 주변 트럭 오픈 알림 구독
+### NOTIFICATION-2. 주변 트럭 오픈 알림 구독
+
 ```
 POST /api/v1/customer/notifications/nearby
 ```
-> 인증 불필요
 
-**Request Body**
-```json
-{
-  "device_token": "string",
-  "latitude": 37.1234567,
-  "longitude": 127.1234567,
-  "radius_m": 500
-}
-```
-
-**Response 201**
-```json
-{
-  "subscribed": true
-}
-```
+**Request / Response** 미정
 
 ---
 
-## 공통 에러 응답
+## 부록. Notion 원문과 다르게 옮긴 부분
 
-| HTTP Status | 설명 |
-|------------|------|
-| 400 | Bad Request - 요청 파라미터 오류 |
-| 401 | Unauthorized - 인증 토큰 없음 또는 만료 |
-| 403 | Forbidden - 권한 없음 |
-| 404 | Not Found - 리소스 없음 |
-| 409 | Conflict - 중복 데이터 |
-| 500 | Internal Server Error |
+Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리했다. 원문 쪽이 의도라면 이 문서를 고친다.
 
-**에러 응답 형식**
-```json
-{
-  "error": {
-    "code": "UNAUTHORIZED",
-    "message": "인증이 필요합니다."
-  }
-}
-```
+
+| ID                     | Notion 원문                              | 이 문서                   | 이유                                    |
+| ---------------------- | -------------------------------------- | ---------------------- | ------------------------------------- |
+| AUTH-1 | 응답 `user`가 `{ userId, role, nickname }` | `{ id, nickname }` | 프론트(`SocialLoginResult`)가 `user.id`를 쓰고, 역할 구분이 없음(트럭을 등록하면 사장님) |
+| AUTH-1 | `provider_token`의 의미가 없음 | OAuth 인가 코드(`code`) | 프론트가 콜백에서 받은 `code`를 그대로 넘김 |
+| AUTH-2                 | Request Body가 `access_token`           | `refresh_token`        | 설명이 refresh\_token 검증·교체 흐름임          |
+| CUSTOMER-1 | 목록 항목에 `share_slug` 없음 | 항목마다 `share_slug` 추가 | 목록에서 상세(CUSTOMER-2)·공유 페이지로 이동하려면 슬러그가 필요함 |
+| LOCATION-1, LOCATION-2 | 일부 예시의 `longitude`가 `37.x`             | `127.x`                | 같은 API 응답 예시는 `127.x`이고, 국내 경도 범위가 맞음 |
+| MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
+| MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
+| STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
+| CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
+| CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
+| 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

@@ -5,6 +5,11 @@ describe('validate (환경 변수 검증)', () => {
     SUPABASE_URL: 'http://localhost:54321',
     SUPABASE_SERVICE_ROLE_KEY: 'dummy-key',
     JWT_ACCESS_SECRET: 'dummy-jwt-secret-0123456789abcdef',
+    KAKAO_CLIENT_ID: 'dummy-kakao-client-id',
+    KAKAO_CLIENT_SECRET: 'dummy-kakao-client-secret',
+    GOOGLE_CLIENT_ID: 'dummy-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'dummy-google-client-secret',
+    OAUTH_REDIRECT_URI: 'http://localhost:5173/login/callback',
   };
 
   it('필수 값이 있으면 통과하고 선택 값의 기본값을 채운다', () => {
@@ -24,15 +29,21 @@ describe('validate (환경 변수 검증)', () => {
     expect(validate({ ...base, PORT: '8080' }).PORT).toBe(8080);
   });
 
-  it.each(['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'JWT_ACCESS_SECRET'])(
-    '%s 가 없으면 에러를 던진다',
-    (key) => {
-      const config: Record<string, unknown> = { ...base };
-      delete config[key];
+  it.each([
+    'SUPABASE_URL',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'JWT_ACCESS_SECRET',
+    'KAKAO_CLIENT_ID',
+    'KAKAO_CLIENT_SECRET',
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+    'OAUTH_REDIRECT_URI',
+  ])('%s 가 없으면 에러를 던진다', (key) => {
+    const config: Record<string, unknown> = { ...base };
+    delete config[key];
 
-      expect(() => validate(config)).toThrow(key);
-    },
-  );
+    expect(() => validate(config)).toThrow(key);
+  });
 
   it('필수 값이 빈 문자열이면 에러를 던진다', () => {
     expect(() => validate({ ...base, SUPABASE_URL: '  ' })).toThrow(
@@ -88,6 +99,40 @@ describe('validate (환경 변수 검증)', () => {
       expect(() =>
         validate({ ...base, REFRESH_TOKEN_TTL_DAYS: value }),
       ).toThrow('REFRESH_TOKEN_TTL_DAYS');
+    },
+  );
+
+  it('OAuth 값을 그대로 담는다', () => {
+    const result = validate({ ...base });
+
+    expect(result.KAKAO_CLIENT_ID).toBe(base.KAKAO_CLIENT_ID);
+    expect(result.KAKAO_CLIENT_SECRET).toBe(base.KAKAO_CLIENT_SECRET);
+    expect(result.GOOGLE_CLIENT_ID).toBe(base.GOOGLE_CLIENT_ID);
+    expect(result.GOOGLE_CLIENT_SECRET).toBe(base.GOOGLE_CLIENT_SECRET);
+    expect(result.OAUTH_REDIRECT_URI).toBe(base.OAUTH_REDIRECT_URI);
+  });
+
+  it('OAuth 값이 빈 문자열이면 에러를 던진다', () => {
+    expect(() => validate({ ...base, KAKAO_CLIENT_SECRET: ' ' })).toThrow(
+      'KAKAO_CLIENT_SECRET',
+    );
+  });
+
+  it('OAUTH_REDIRECT_URI 는 https URL 도 받는다', () => {
+    expect(
+      validate({
+        ...base,
+        OAUTH_REDIRECT_URI: 'https://food-truck-on.example/login/callback',
+      }).OAUTH_REDIRECT_URI,
+    ).toBe('https://food-truck-on.example/login/callback');
+  });
+
+  it.each(['not-a-url', '/login/callback', 'ftp://example.com/callback'])(
+    'OAUTH_REDIRECT_URI 가 %s 면 에러를 던진다',
+    (value) => {
+      expect(() => validate({ ...base, OAUTH_REDIRECT_URI: value })).toThrow(
+        'OAUTH_REDIRECT_URI',
+      );
     },
   );
 });

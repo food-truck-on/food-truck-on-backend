@@ -42,6 +42,7 @@
 - `access_token` 서명 키 `JWT_ACCESS_SECRET`은 32자 이상이어야 하며, 짧으면 서버가 기동하지 않는다.
 - `access_token`은 HS256 JWT이고 기본 만료는 **1시간**(`JWT_ACCESS_EXPIRES_IN`)이다. `sub`에는 사용자 id가 문자열로 들어간다.
 - `refresh_token`은 JWT가 아닌 무작위 문자열이고 기본 만료는 **14일**(`REFRESH_TOKEN_TTL_DAYS`)이다. 서버는 원문 대신 SHA-256 해시만 저장하며, 사용자당 하나만 유효하다.
+- 소셜 로그인(AUTH-1)에는 환경 변수 `KAKAO_CLIENT_ID`·`KAKAO_CLIENT_SECRET`·`GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`OAUTH_REDIRECT_URI`(http·https URL)가 필요하며, 비어 있으면 서버가 기동하지 않는다.
 - 로그아웃해도 이미 발급된 `access_token`은 만료될 때까지 유효하다. 로그아웃은 `refresh_token`만 무효화한다.
 - 실패 응답은 공통 형식을 따른다. 프론트는 `error.code`로 상황을 구분한다.
 
@@ -84,6 +85,12 @@ POST /api/v1/auth/social
 > - `provider_token`은 제공자 access token이 아니라 **OAuth 인가 코드(`code`)** 다. 한 번 쓰면 다시 쓸 수 없다.
 > - 토큰 교환에 쓰는 `redirect_uri`는 프론트 `/login/callback` 주소이며, 백엔드 환경 변수로 관리한다.
 > - 사용자가 인증 페이지에서 동의하지 않은 경우(`error=access_denied`)는 프론트가 처리하므로 이 API를 호출하지 않는다.
+>
+> **사용자 처리**
+> - 사용자는 (`provider`, 제공자 사용자 식별자)로 구분한다. 카카오는 회원번호(`id`), 구글은 `sub`를 쓴다. 같은 사람이라도 카카오와 구글 계정은 서로 다른 사용자다.
+> - 처음 로그인하면 가입시키고 `is_new_user: true`, 이미 가입했으면 기존 사용자로 로그인하고 `is_new_user: false`다. 같은 계정으로 동시에 처음 로그인해도 사용자는 하나만 생기며, 늦은 요청은 `is_new_user: false`를 받는다.
+> - 닉네임은 **가입할 때만** 제공자 값으로 저장한다(카카오 `kakao_account.profile.nickname` → `properties.nickname`, 구글 `name`). 값이 없거나 비어 있으면 `"사장님"`을 쓴다. 기존 사용자가 다시 로그인해도 닉네임은 바꾸지 않는다.
+> - 로그인할 때마다 새 `refresh_token`을 발급해 저장하므로, 이전에 발급된 `refresh_token`(다른 기기 포함)은 무효가 된다. 이미 발급된 `access_token`은 만료될 때까지 유효하다.
 
 **Request Body**
 
@@ -114,8 +121,11 @@ POST /api/v1/auth/social
 
 | HTTP Status | code | 설명 |
 |---|---|---|
-| 400 | `BAD_REQUEST` | `provider`가 `kakao`·`google`이 아니거나 `provider_token`이 비어 있음 |
-| 401 | `UNAUTHORIZED` | 인가 코드가 유효하지 않거나 이미 사용됨 |
+| 400 | `BAD_REQUEST` | `provider`가 `kakao`·`google`이 아니거나(대소문자 구분), `provider_token`이 없거나 빈 문자열이거나 문자열이 아니거나 2048자 초과 |
+| 401 | `UNAUTHORIZED` | 인가 코드가 유효하지 않거나 이미 사용됨(제공자가 토큰 교환을 4xx로 거절) |
+| 500 | `INTERNAL_SERVER_ERROR` | 제공자 장애(5xx)·네트워크 오류·응답 지연(5초 초과)·응답 형식 이상, 제공자 사용자 정보 조회 실패, 서버 OAuth 설정 오류(`invalid_client` 등) |
+
+> 401·500 모두 제공자 응답 원문은 내려주지 않는다.
 
 ---
 

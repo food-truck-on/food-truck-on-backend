@@ -8,6 +8,16 @@ export interface EnvironmentVariables {
   JWT_ACCESS_EXPIRES_IN: string;
   /** refresh token 만료 일수 */
   REFRESH_TOKEN_TTL_DAYS: number;
+  /** 카카오 REST API 키 */
+  KAKAO_CLIENT_ID: string;
+  /** 카카오 로그인 Client Secret */
+  KAKAO_CLIENT_SECRET: string;
+  /** 구글 OAuth 클라이언트 ID */
+  GOOGLE_CLIENT_ID: string;
+  /** 구글 OAuth 클라이언트 보안 비밀 */
+  GOOGLE_CLIENT_SECRET: string;
+  /** 인가 코드를 토큰으로 바꿀 때 쓰는 redirect_uri (프론트 `/login/callback` 주소). http·https URL */
+  OAUTH_REDIRECT_URI: string;
 }
 
 const DEFAULT_PORT = 3000;
@@ -32,6 +42,20 @@ function parseJwtAccessSecret(config: Record<string, unknown>): string {
     throw new Error(
       `환경 변수 JWT_ACCESS_SECRET 은 ${JWT_ACCESS_SECRET_MIN_LENGTH}자 이상이어야 합니다.`,
     );
+  }
+  return value;
+}
+
+function parseHttpUrl(config: Record<string, unknown>, key: string): string {
+  const value = requireString(config, key).trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`환경 변수 ${key} 는 http·https URL 이어야 합니다.`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`환경 변수 ${key} 는 http·https URL 이어야 합니다.`);
   }
   return value;
 }
@@ -96,5 +120,10 @@ export function validate(
       config.REFRESH_TOKEN_TTL_DAYS,
       DEFAULT_REFRESH_TOKEN_TTL_DAYS,
     ),
+    KAKAO_CLIENT_ID: requireString(config, 'KAKAO_CLIENT_ID'),
+    KAKAO_CLIENT_SECRET: requireString(config, 'KAKAO_CLIENT_SECRET'),
+    GOOGLE_CLIENT_ID: requireString(config, 'GOOGLE_CLIENT_ID'),
+    GOOGLE_CLIENT_SECRET: requireString(config, 'GOOGLE_CLIENT_SECRET'),
+    OAUTH_REDIRECT_URI: parseHttpUrl(config, 'OAUTH_REDIRECT_URI'),
   };
 }

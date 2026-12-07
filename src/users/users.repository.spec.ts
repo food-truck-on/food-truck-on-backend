@@ -1,6 +1,10 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { UsersRepository, type UserRow } from './users.repository.js';
+import {
+  UserAlreadyExistsError,
+  UsersRepository,
+  type UserRow,
+} from './users.repository.js';
 
 interface Call {
   method: string;
@@ -97,6 +101,23 @@ describe('UsersRepository', () => {
         { provider: 'kakao', provider_id: 'kakao-123', nickname: '사장님' },
       ],
     });
+  });
+
+  it('create 는 unique 위반(23505)이면 원문 없이 UserAlreadyExistsError 를 던진다', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const secret =
+      'duplicate key value violates unique constraint (secret detail)';
+    const { client } = fakeClient({
+      data: null,
+      error: { message: secret, code: '23505' },
+    });
+
+    const error = await new UsersRepository(client)
+      .create({ provider: 'kakao', providerId: 'kakao-123', nickname: 'n' })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(UserAlreadyExistsError);
+    expect((error as Error).message).not.toContain('secret detail');
   });
 
   it('rotateRefreshToken 은 이전 해시·만료 전 조건을 건 UPDATE 한 번으로 교체한다', async () => {

@@ -6,6 +6,7 @@ import { UsersModule } from '../users/users.module.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { oauthClientsProvider } from './oauth/oauth-clients.provider.js';
 import { TokenService } from './token.service.js';
 
 @Module({
@@ -21,7 +22,7 @@ import { TokenService } from './token.service.js';
     }),
   ],
   controllers: [AuthController],
-  providers: [TokenService, AuthService, JwtAuthGuard],
+  providers: [TokenService, AuthService, JwtAuthGuard, oauthClientsProvider],
   // 다른 모듈이 @UseGuards(JwtAuthGuard) 를 쓰려면 TokenService·UsersRepository 가 필요하다.
   exports: [TokenService, JwtAuthGuard, UsersModule],
 })

@@ -44,6 +44,7 @@
 - API_SPEC : docs/API_SPEC.md
 - BRANCH_CONVENTION : docs/BRANCH_CONVENTION.md
 - SEED : docs/SEED.md (초반에 비어 있는 DB를 채우는 시드 데이터 규칙. 시드 관련 작업은 이 문서를 따른다)
+- DB 마이그레이션 : supabase/migrations/ (Supabase SQL 편집기 또는 supabase db push 로 적용)
 
 
 

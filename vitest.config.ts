@@ -13,6 +13,9 @@ export default defineConfig({
     env: {
       SUPABASE_URL: 'http://localhost:54321',
       SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      JWT_ACCESS_SECRET: 'test-jwt-access-secret-0123456789ab',
+      JWT_ACCESS_EXPIRES_IN: '1h',
+      REFRESH_TOKEN_TTL_DAYS: '14',
     },
   },
 });

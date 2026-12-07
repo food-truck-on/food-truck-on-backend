@@ -38,7 +38,11 @@
 ### 인증 공통
 
 - 로그인은 사장님만 한다. 손님 화면 API(`CUSTOMER-*`)는 인증이 필요 없다.
-- 인증이 필요한 API는 `Authorization: Bearer <access_token>` 헤더로 호출한다. 토큰은 쿠키가 아니라 응답 본문으로 내려준다.
+- 인증이 필요한 API는 `Authorization: Bearer <access_token>` 헤더로 호출한다. 스킴 이름 `Bearer`는 대소문자를 구분하지 않는다. 토큰은 쿠키가 아니라 응답 본문으로 내려준다.
+- `access_token` 서명 키 `JWT_ACCESS_SECRET`은 32자 이상이어야 하며, 짧으면 서버가 기동하지 않는다.
+- `access_token`은 HS256 JWT이고 기본 만료는 **1시간**(`JWT_ACCESS_EXPIRES_IN`)이다. `sub`에는 사용자 id가 문자열로 들어간다.
+- `refresh_token`은 JWT가 아닌 무작위 문자열이고 기본 만료는 **14일**(`REFRESH_TOKEN_TTL_DAYS`)이다. 서버는 원문 대신 SHA-256 해시만 저장하며, 사용자당 하나만 유효하다.
+- 로그아웃해도 이미 발급된 `access_token`은 만료될 때까지 유효하다. 로그아웃은 `refresh_token`만 무효화한다.
 - 실패 응답은 공통 형식을 따른다. 프론트는 `error.code`로 상황을 구분한다.
 
 ```json
@@ -149,6 +153,7 @@ POST /api/v1/auth/refresh
 
 | HTTP Status | code | 설명 |
 |---|---|---|
+| 400 | `BAD_REQUEST` | `refresh_token`이 없거나 빈 문자열이거나 문자열이 아니거나 128자 초과 |
 | 401 | `UNAUTHORIZED` | refresh_token이 유효하지 않거나 만료됨, 또는 다른 기기 재발급으로 무효화됨 |
 
 ---

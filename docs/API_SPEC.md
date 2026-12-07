@@ -28,6 +28,7 @@
 | [CUSTOMER-2](#customer-2-내-주변-푸드트럭-상세-조회)           | GET    | `/api/v1/customer/food-trucks/:shareSlug`                 | 내 주변 푸드트럭 상세 조회 |
 | [NOTIFICATION-1](#notification-1-오픈-알림-구독)          | POST   | `/api/v1/customer/food-trucks/:foodTruckId/subscribe`     | 오픈 알림 구독        |
 | [NOTIFICATION-2](#notification-2-주변-트럭-오픈-알림-구독)    | POST   | `/api/v1/customer/notifications/nearby`                   | 주변 트럭 오픈 알림 구독  |
+| [HEALTH-1](#health-1-서버-상태-확인)                       | GET    | `/api/v1/health`                                          | 서버 상태 확인         |
 
 
 ---
@@ -700,6 +701,30 @@ POST /api/v1/customer/notifications/nearby
 ```
 
 **Request / Response** 미정
+
+---
+
+## 8. 헬스 체크 (Health)
+
+### HEALTH-1. 서버 상태 확인
+
+```
+GET /api/v1/health
+```
+
+> 인증 불필요
+>
+> 서버가 떠 있는지 확인한다(배포 확인용). DB 연결 상태는 확인하지 않는다.
+
+**Request Body** 없음
+
+**Response 200**
+
+```json
+{
+  "status": "ok"
+}
+```
 
 ---
 

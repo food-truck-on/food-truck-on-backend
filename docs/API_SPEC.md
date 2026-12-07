@@ -53,6 +53,9 @@
 |---|---|---|
 | 400 | `BAD_REQUEST` | 요청 값이 형식에 맞지 않음 |
 | 401 | `UNAUTHORIZED` | 토큰·인가 코드가 없거나 유효하지 않거나 만료됨 |
+| 403 | `FORBIDDEN` | 인증은 됐지만 해당 리소스의 소유자(사장님)가 아님 |
+| 404 | `NOT_FOUND` | 대상 리소스가 없음 |
+| 409 | `CONFLICT` | 현재 리소스 상태와 충돌함(중복 등) |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 |
 
 ---
@@ -642,6 +645,13 @@ GET /api/v1/customer/food-trucks/:shareSlug
 
 > 인증 불필요
 
+**Query Parameter**
+
+| 이름    | 필수 | 설명                                         |
+| ----- | -- | ------------------------------------------ |
+| `lat` | X  | 현재 위도. `lng`와 함께 보낼 때만 `distance_m`을 계산한다 |
+| `lng` | X  | 현재 경도. `lat`와 함께 보낼 때만 `distance_m`을 계산한다 |
+
 **Request Body** 없음
 
 **Response 200**
@@ -664,6 +674,8 @@ GET /api/v1/customer/food-trucks/:shareSlug
   ]
 }
 ```
+
+> `lat`·`lng`를 보내지 않으면 `distance_m`은 `null`이다.
 
 ---
 
@@ -707,4 +719,5 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
+| CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
 | 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

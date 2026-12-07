@@ -20,7 +20,7 @@ tools: Read, Grep, Glob, Bash
    - `npm test`
    - `npm run test:e2e` (있으면)
    package.json 이 없으면 "실행할 스크립트 없음"으로 적고 다음 단계로 간다. 실패하면 마지막 오류를 요약한다.
-3. **명세 대조**: 바뀐 엔드포인트·엔티티마다 `docs/API_SPEC.md`, `docs/ERD.md` 를 열어 비교한다.
+3. **명세 대조**: 바뀐 엔드포인트·엔티티마다 `docs/API_SPEC.md` 를(그리고 `docs/ERD.md` 가 있으면 그것도) 열어 비교한다. ERD.md 가 없다는 사실 자체는 결함으로 지적하지 않는다.
    - 경로·메서드·상태 코드·요청/응답 필드 이름과 모양
    - 인증 요구 여부(명세 "인증 공통"), 공통 에러 형식 `{ error: { code, message } }`
    - 컬럼·제약·관계, 시드(`docs/SEED.md`) 영향

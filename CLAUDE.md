@@ -40,7 +40,7 @@
 
 ## 7. docs
 
-- ERD : docs/ERD.md
+- ERD : (재작성 예정 — 현재 없음. 그 전까지 스키마는 docs/API_SPEC.md·docs/SEED.md 기준)
 - API_SPEC : docs/API_SPEC.md
 - BRANCH_CONVENTION : docs/BRANCH_CONVENTION.md
 - SEED : docs/SEED.md (초반에 비어 있는 DB를 채우는 시드 데이터 규칙. 시드 관련 작업은 이 문서를 따른다)

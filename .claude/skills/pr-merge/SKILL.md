@@ -30,7 +30,7 @@ description: 현재 작업 브랜치를 푸시하고 develop 대상 GitHub PR �
    ## 변경 사항
    - ...
    ## 명세 반영
-   - docs/API_SPEC.md / docs/ERD.md / docs/SEED.md 변경 여부
+   - docs/API_SPEC.md / docs/SEED.md (docs/ERD.md 가 있으면 포함) 변경 여부
    ## 검증
    - 테스트 & 린트: (4단계 결과)
    - 평가: (6단계 결과)

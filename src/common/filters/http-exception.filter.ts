@@ -43,12 +43,26 @@ function isClientErrorStatus(status: unknown): status is number {
   );
 }
 
-/** http-errors 관례의 `status`/`statusCode` 가 4xx 정수면 그 값을, 아니면 undefined. */
-function readHttpErrorStatus(exception: unknown): number | undefined {
+/**
+ * body-parser 가 던지는 http-errors 객체(`type` 문자열, `expose === true`)이고
+ * `status`/`statusCode` 가 4xx 정수면 그 값을, 아니면 undefined.
+ * Supabase SDK 오류(AuthApiError 등)처럼 `status` 만 4xx 인 일반 오류는 여기에 해당하지 않는다.
+ *
+ * Nest Express 어댑터(`@nestjs/platform-express` ExpressAdapter)는 4xx http-errors 를
+ * 보통 `HttpException`(cause 에 원본)으로 감싸 넘기므로, 그 경우는 위의 HttpException 분기가 처리한다.
+ * 이 함수는 감싸지지 않은 원본이 그대로 들어온 경우(어댑터 동작 변경, 다른 경로)를 위한 방어 경로다.
+ */
+function readBodyParserErrorStatus(exception: unknown): number | undefined {
   if (typeof exception !== 'object' || exception === null) {
     return undefined;
   }
-  const { status, statusCode } = exception as Record<string, unknown>;
+  const { type, expose, status, statusCode } = exception as Record<
+    string,
+    unknown
+  >;
+  if (typeof type !== 'string' || expose !== true) {
+    return undefined;
+  }
   if (isClientErrorStatus(status)) {
     return status;
   }
@@ -86,8 +100,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
       return this.internalError();
     }
 
-    // http-errors 관례(Express body-parser 등): status/statusCode 가 4xx 면 클라이언트 오류다.
-    const status = readHttpErrorStatus(exception);
+    // 방어 경로: 어댑터가 HttpException 으로 감싸지 않은 body-parser 오류(http-errors, expose=true)만
+    // 4xx 로 답한다. 보통은 어댑터가 감싸 넘기므로 위 HttpException 분기에서 처리된다.
+    // 그 밖의 외부 라이브러리 오류는 status 가 4xx 여도 원문을 숨기고 500 으로 답한다.
+    const status = readBodyParserErrorStatus(exception);
     if (status !== undefined) {
       // 일반 오류의 `code`(예: Node 의 ERR_*)는 API code 로 쓰지 않는다. message 만 넘긴다.
       const message =

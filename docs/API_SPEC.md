@@ -59,7 +59,7 @@
 | 409 | `CONFLICT` | 현재 리소스 상태와 충돌함(중복 등) |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 |
 
-표에 없는 4xx 는 상태를 유지하고 `code` 는 HTTP 상태 이름(예: 413 `PAYLOAD_TOO_LARGE`)을 쓴다. 5xx 는 모두 500 `INTERNAL_SERVER_ERROR` 로 답한다.
+표에 없는 4xx 는 상태를 유지하고 `code` 는 HTTP 상태 이름(예: 413 `PAYLOAD_TOO_LARGE`)을 쓴다. 5xx 는 모두 500 `INTERNAL_SERVER_ERROR` 로 답한다. 요청 본문 파싱 오류(예: 413)를 뺀 외부 라이브러리 오류(Supabase SDK 등)는 `status` 가 4xx 여도 원문 메시지를 숨기고 500 `INTERNAL_SERVER_ERROR` 로 답한다.
 
 ---
 

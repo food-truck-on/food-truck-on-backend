@@ -24,9 +24,12 @@ function createHost() {
 describe('HttpExceptionFilter', () => {
   const filter = new HttpExceptionFilter();
   let warn: MockInstance<Logger['warn']>;
+  let logError: MockInstance<Logger['error']>;
 
   beforeEach(() => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    logError = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
     warn = vi
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);
@@ -169,16 +172,37 @@ describe('HttpExceptionFilter', () => {
     expect(warn.mock.calls[0]?.[0]).toContain('429');
   });
 
-  it('status 가 4xx 인 일반 오류(body-parser 등)는 그 상태와 HTTP 상태 이름 code 로 답한다', () => {
+  it('body-parser 오류(type 문자열, expose=true, 4xx)는 그 상태와 HTTP 상태 이름 code 로 답한다', () => {
     const { host, status, json } = createHost();
     const error = Object.assign(new Error('request entity too large'), {
       status: 413,
       statusCode: 413,
       type: 'entity.too.large',
+      expose: true,
       code: 'ERR_SHOULD_NOT_LEAK',
     });
 
     filter.catch(error, host);
+
+    expect(status).toHaveBeenCalledWith(413);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'request entity too large' },
+    });
+  });
+
+  it('Express 어댑터가 감싼 body-parser 오류(HttpException + cause)는 413 PAYLOAD_TOO_LARGE 로 답한다', () => {
+    const { host, status, json } = createHost();
+    const cause = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      type: 'entity.too.large',
+      expose: true,
+    });
+
+    filter.catch(
+      new HttpException('request entity too large', 413, { cause }),
+      host,
+    );
 
     expect(status).toHaveBeenCalledWith(413);
     expect(json).toHaveBeenCalledWith({
@@ -200,6 +224,58 @@ describe('HttpExceptionFilter', () => {
         code: 'INTERNAL_SERVER_ERROR',
         message: '서버 내부 오류가 발생했습니다.',
       },
+    });
+  });
+
+  it('status 가 4xx 인 Supabase SDK 오류(AuthApiError 모양)는 원문을 숨기고 500 으로 답한다', () => {
+    const { host, status, json } = createHost();
+    const error = Object.assign(new Error('User already registered'), {
+      name: 'AuthApiError',
+      status: 400,
+      code: 'user_already_exists',
+    });
+
+    filter.catch(error, host);
+
+    expect(logError).toHaveBeenCalledWith(error.stack);
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: '서버 내부 오류가 발생했습니다.',
+      },
+    });
+  });
+
+  it.each([
+    ['type·expose 없음', { status: 413 }],
+    [
+      'expose 가 false',
+      { status: 413, type: 'entity.too.large', expose: false },
+    ],
+    ['type 이 문자열 아님', { status: 413, type: 1, expose: true }],
+  ])('%s 인 4xx 일반 오류는 500 으로 숨긴다', (_label, props) => {
+    const { host, status, json } = createHost();
+
+    filter.catch(Object.assign(new Error('leak me'), props), host);
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: '서버 내부 오류가 발생했습니다.',
+      },
+    });
+  });
+
+  it('이름 없는 4xx 상태(499)의 HttpException 은 상태를 유지하고 BAD_REQUEST 로 답한다', () => {
+    const { host, status, json } = createHost();
+
+    filter.catch(new HttpException('x', 499), host);
+
+    expect(status).toHaveBeenCalledWith(499);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: 'BAD_REQUEST', message: 'x' },
     });
   });
 });

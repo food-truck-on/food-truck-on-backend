@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
   type ArgumentsHost,
 } from '@nestjs/common';
+import type { MockInstance } from 'vitest';
 import { HttpExceptionFilter } from './http-exception.filter.js';
 
 function createHost() {
@@ -22,9 +23,13 @@ function createHost() {
 
 describe('HttpExceptionFilter', () => {
   const filter = new HttpExceptionFilter();
+  let warn: MockInstance<Logger['warn']>;
 
   beforeEach(() => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
   });
 
   afterEach(() => {
@@ -103,6 +108,89 @@ describe('HttpExceptionFilter', () => {
 
     filter.catch(
       new HttpException('upstream down', HttpStatus.SERVICE_UNAVAILABLE),
+      host,
+    );
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: '서버 내부 오류가 발생했습니다.',
+      },
+    });
+  });
+
+  it.each([
+    [HttpStatus.UNPROCESSABLE_ENTITY, 'UNPROCESSABLE_ENTITY'],
+    [HttpStatus.TOO_MANY_REQUESTS, 'TOO_MANY_REQUESTS'],
+    [HttpStatus.METHOD_NOT_ALLOWED, 'METHOD_NOT_ALLOWED'],
+  ])(
+    '매핑 표에 없는 4xx(%i)는 상태를 유지하고 code 는 %s 로 답한다',
+    (statusCode, code) => {
+      const { host, status, json } = createHost();
+
+      filter.catch(new HttpException('클라이언트 오류', statusCode), host);
+
+      expect(status).toHaveBeenCalledWith(statusCode);
+      expect(json).toHaveBeenCalledWith({
+        error: { code, message: '클라이언트 오류' },
+      });
+    },
+  );
+
+  it('매핑 표에 없는 4xx 라도 명시 code 를 우선한다', () => {
+    const { host, status, json } = createHost();
+
+    filter.catch(
+      new HttpException(
+        { code: 'MENU_PRICE_INVALID', message: '가격이 올바르지 않음' },
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      ),
+      host,
+    );
+
+    expect(status).toHaveBeenCalledWith(422);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: 'MENU_PRICE_INVALID', message: '가격이 올바르지 않음' },
+    });
+  });
+
+  it('매핑 표에 없는 4xx 는 warn 로그를 남기고, 매핑된 4xx 는 남기지 않는다', () => {
+    const { host } = createHost();
+
+    filter.catch(new NotFoundException('없음'), host);
+    expect(warn).not.toHaveBeenCalled();
+
+    filter.catch(
+      new HttpException('too many', HttpStatus.TOO_MANY_REQUESTS),
+      host,
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('429');
+  });
+
+  it('status 가 4xx 인 일반 오류(body-parser 등)는 그 상태와 HTTP 상태 이름 code 로 답한다', () => {
+    const { host, status, json } = createHost();
+    const error = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      type: 'entity.too.large',
+      code: 'ERR_SHOULD_NOT_LEAK',
+    });
+
+    filter.catch(error, host);
+
+    expect(status).toHaveBeenCalledWith(413);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'request entity too large' },
+    });
+  });
+
+  it('status 가 5xx 인 일반 오류는 500 으로 숨긴다', () => {
+    const { host, status, json } = createHost();
+
+    filter.catch(
+      Object.assign(new Error('bad gateway'), { status: 502 }),
       host,
     );
 

@@ -59,6 +59,8 @@
 | 409 | `CONFLICT` | 현재 리소스 상태와 충돌함(중복 등) |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 |
 
+표에 없는 4xx 는 상태를 유지하고 `code` 는 HTTP 상태 이름(예: 413 `PAYLOAD_TOO_LARGE`)을 쓴다. 5xx 는 모두 500 `INTERNAL_SERVER_ERROR` 로 답한다.
+
 ---
 
 ### AUTH-1. 소셜 로그인

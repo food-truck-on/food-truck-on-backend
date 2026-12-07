@@ -84,6 +84,10 @@ export class AuthController {
     description:
       'refresh_token 이 유효하지 않거나 만료됨, 또는 다른 기기 재발급으로 무효화됨',
   })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
   async refresh(
     @Body() body: RefreshTokenRequestDto,
   ): Promise<TokenPairResponseDto> {
@@ -107,6 +111,10 @@ export class AuthController {
     type: ErrorResponseDto,
     description:
       'access_token 이 없거나 만료·무효 (프론트는 로그아웃 완료로 처리)',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
   })
   async logout(@CurrentUser() user: User): Promise<void> {
     await this.authService.logout(user.id);

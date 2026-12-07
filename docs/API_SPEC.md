@@ -165,6 +165,7 @@ POST /api/v1/auth/refresh
 |---|---|---|
 | 400 | `BAD_REQUEST` | `refresh_token`이 없거나 빈 문자열이거나 문자열이 아니거나 128자 초과 |
 | 401 | `UNAUTHORIZED` | refresh_token이 유효하지 않거나 만료됨, 또는 다른 기기 재발급으로 무효화됨 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -190,6 +191,7 @@ POST /api/v1/auth/logout
 | HTTP Status | code | 설명 |
 |---|---|---|
 | 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 (프론트는 로그아웃 완료로 처리) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -200,6 +202,14 @@ DELETE /api/v1/users/me
 ```
 
 > 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> User 행을 **하드 삭제**한다. 복구할 수 없다.
+>
+> - `refresh_token_hash`도 행과 함께 사라지므로 탈퇴 즉시 refresh token은 무효다(재발급 `AUTH-2` 401).
+> - 이미 발급된 `access_token`으로 하는 이후 호출은 사용자가 없어 401 `UNAUTHORIZED`가 된다(재탈퇴·로그아웃 포함).
+> - 사장님의 연관 데이터(푸드트럭·장소·세션·메뉴 등)는 FK `ON DELETE CASCADE`로 함께 지워진다. 따라서 `users`를 참조하는 테이블은 모두 `on delete cascade`로 만든다([SEED.md](./SEED.md) `seed:clear`도 이 규칙에 기댄다).
+> - 같은 소셜 계정으로 다시 로그인하면 새 사용자로 가입된다(`is_new_user: true`, 새 `id`).
+> - 동시 요청 등으로 이미 지워진 경우에도 오류로 보지 않는다.
 
 **Request Body** 없음
 
@@ -209,7 +219,8 @@ DELETE /api/v1/users/me
 
 | HTTP Status | code | 설명 |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 (이미 탈퇴한 사용자 포함) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 

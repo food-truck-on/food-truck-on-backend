@@ -4,6 +4,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { validate } from './config/env.validation.js';
 import { SupabaseModule } from './database/supabase.module.js';
 import { HealthModule } from './health/health.module.js';
+import { UsersApiModule } from './users/users-api.module.js';
 
 @Module({
   imports: [
@@ -11,6 +12,7 @@ import { HealthModule } from './health/health.module.js';
     SupabaseModule,
     HealthModule,
     AuthModule,
+    UsersApiModule,
   ],
 })
 export class AppModule {}

@@ -172,6 +172,16 @@ describe('UsersRepository', () => {
     expect(calls).toContainEqual({ method: 'eq', args: ['id', 1] });
   });
 
+  it('delete 는 id 조건으로 지우고, 지운 행이 0개여도(에러 없음) resolve', async () => {
+    const { client, calls } = fakeClient({ data: null, error: null });
+
+    await expect(
+      new UsersRepository(client).delete(99),
+    ).resolves.toBeUndefined();
+    expect(calls).toContainEqual({ method: 'delete', args: [] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 99] });
+  });
+
   it.each<[string, (repo: UsersRepository) => Promise<unknown>]>([
     ['findById', (repo) => repo.findById(1)],
     ['findByProvider', (repo) => repo.findByProvider('google', 'g-1')],

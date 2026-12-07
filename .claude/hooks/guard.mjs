@@ -6,9 +6,10 @@
  *                   .env 커밋 차단, 코드가 바뀌었으면 lint·test 통과 시에만 허용
  *  2) git push    : main·develop 으로 직접 푸시 차단
  *  3) gh pr merge : PR 대상 브랜치 규칙, 머지 방식(--merge), 배포 PR 의 develop 삭제 방지,
- *                   Draft·충돌·CI 실패, 평가 에이전트 PASS 판정,
+ *                   Draft·충돌, 평가 에이전트 PASS 판정,
  *                   평가한 커밋 고정(--match-head-commit), 로컬 lint·test 재실행
  *                   gh api / GraphQL 로 직접 머지하는 우회도 막는다
+ *                   GitHub CI 체크(외부 앱 체크 포함)는 보지 않는다(CLAUDE.md 5번 "MERGE할 때 CI 여부는 평가에서 제외")
  *  4) Edit/Write  : node_modules, .env 수정 차단
  *  커밋·푸시와 브랜치 전환(git switch/checkout, gh pr checkout)을 한 명령에 섞는 것도 막는다
  *  (훅은 명령 실행 전 브랜치를 보므로 섞으면 검사가 무의미해진다).
@@ -277,7 +278,7 @@ function guardMerge(cmd) {
   if (flagProblem) block(flagProblem);
 
   const repo = flags.get('repo');
-  const fields = 'number,headRefOid,headRefName,baseRefName,isDraft,mergeable,statusCheckRollup';
+  const fields = 'number,headRefOid,headRefName,baseRefName,isDraft,mergeable';
   const r = run('gh', ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['-R', repo] : []), '--json', fields]);
   if (r.status !== 0) block(`PR 정보를 가져오지 못해 Merge 를 막는다: ${r.stderr.trim()}`);
   const pr = JSON.parse(r.stdout);
@@ -303,13 +304,7 @@ function guardMerge(cmd) {
 
   if (pr.isDraft) block(`PR #${pr.number} 은 Draft 다.`);
   if (pr.mergeable === 'CONFLICTING') block(`PR #${pr.number} 에 충돌이 있다. base 를 머지/리베이스해 해결하라.`);
-  const bad = (pr.statusCheckRollup || []).filter((c) => {
-    const s = (c.conclusion || c.state || c.status || '').toUpperCase();
-    return !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(s);
-  });
-  if (bad.length) {
-    block(`PR #${pr.number} CI 체크가 통과하지 않았다:\n${bad.map((c) => `- ${c.name || c.context}: ${c.conclusion || c.state || c.status}`).join('\n')}`);
-  }
+  // GitHub CI 체크 결과는 Merge 판단에 쓰지 않는다(CLAUDE.md 5번). 테스트·린트는 아래 로컬 게이트로만 본다
 
   // 평가 에이전트 판정 (CLAUDE.md 5번 "Evaluation Agents 통해 평가 후 MERGE")
   const vf = join(EVAL_DIR, `${sha}.json`);

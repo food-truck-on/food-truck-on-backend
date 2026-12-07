@@ -9,7 +9,8 @@ description: 현재 작업 브랜치를 푸시하고 develop 대상 GitHub PR �
 `gh pr merge` 직전에 `.claude/hooks/guard.mjs` 가 다음을 모두 확인하고 하나라도 어기면 Merge 를 막는다.
 - PR 대상: 작업 브랜치 → `develop`, 배포는 `develop` → `main` 만 허용
 - Merge 방식은 `--merge` 만(`--squash`/`--rebase`/`--auto`/`--admin` 금지), 배포 PR(head=`develop`)에는 `--delete-branch`(`-d`) 금지
-- Draft 가 아니고 충돌이 없으며 GitHub CI 체크가 모두 성공(CI 가 없으면 통과)
+- Draft 가 아니고 충돌이 없다
+- GitHub CI 체크(Cloudflare 같은 외부 앱 체크 포함) 결과는 Merge 판단에 쓰지 않는다(CLAUDE.md 5번). 테스트·린트는 로컬에서 직접 돌린 결과만 본다
 - PR HEAD 커밋에 대한 평가 판정 `_workspace/evaluations/<sha>.json` 이 `PASS`
 - Merge 명령에 `--match-head-commit <평가한 40자리 sha>` 가 있다
 - 로컬 HEAD 가 PR HEAD 와 같고, 미커밋 변경이 없으며, lint·test 를 통과한다

@@ -48,6 +48,13 @@ describe('FoodTrucks (e2e)', () => {
       : req.set('Authorization', authorization);
   }
 
+  function getMine(authorization?: string) {
+    const req = request(app.getHttpServer()).get('/api/v1/food-trucks/me');
+    return authorization === undefined
+      ? req
+      : req.set('Authorization', authorization);
+  }
+
   beforeAll(async () => {
     users = new InMemoryUsersRepository();
     foodTrucks = new InMemoryFoodTrucksRepository();
@@ -81,6 +88,7 @@ describe('FoodTrucks (e2e)', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -192,6 +200,180 @@ describe('FoodTrucks (e2e)', () => {
         error: { code: 'INTERNAL_SERVER_ERROR', message: expect.any(String) },
       });
       expect(JSON.stringify(res.body)).not.toContain('secret detail');
+    });
+  });
+
+  describe('GET /api/v1/food-trucks/me', () => {
+    /** KST 2026-12-09 00:30 (UTC 로는 아직 12-08) */
+    const now = new Date('2026-12-08T15:30:00.000Z');
+    const today = '2026-12-09';
+    const yesterday = '2026-12-08';
+
+    beforeEach(() => {
+      // Date 만 고정한다(타이머는 실제로 두어 HTTP 요청이 멈추지 않게 한다).
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(now);
+    });
+
+    async function loginWithTruck(code = 'code-1', providerId = 'kakao-owner') {
+      const bearer = await login(code, providerId);
+      const res = await register({ name: '타코야끼 달인' }, bearer).expect(201);
+      return {
+        bearer,
+        id: res.body.id as number,
+        shareUrl: res.body.share_url as string,
+      };
+    }
+
+    it('트럭이 없으면 404 NOT_FOUND 공통 형식', async () => {
+      const bearer = await login();
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({
+        error: { code: 'NOT_FOUND', message: expect.any(String) },
+      });
+    });
+
+    it('트럭만 있고 오늘 세션이 없으면 200, today_session 은 null', async () => {
+      const { bearer, id, shareUrl } = await loginWithTruck();
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id,
+        name: '타코야끼 달인',
+        share_url: shareUrl,
+        today_session: null,
+      });
+      expect(shareUrl.startsWith(`${frontOrigin}/t/`)).toBe(true);
+    });
+
+    it('오늘(KST) 세션이 있으면 상태·위치·메뉴 수를 돌려준다', async () => {
+      const { bearer, id } = await loginWithTruck();
+      foodTrucks.addSession(id, today, {
+        status: 'open',
+        locationLabel: '행복아파트 정문 앞',
+        menuCount: 3,
+      });
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body.today_session).toEqual({
+        status: 'open',
+        location_label: '행복아파트 정문 앞',
+        menu_count: 3,
+      });
+      expect(Object.keys(res.body).sort()).toEqual([
+        'id',
+        'name',
+        'share_url',
+        'today_session',
+      ]);
+    });
+
+    it('위치를 정하지 않은 오늘 세션은 location_label 이 null', async () => {
+      const { bearer, id } = await loginWithTruck();
+      foodTrucks.addSession(id, today, {
+        status: 'preparing',
+        locationLabel: null,
+        menuCount: 0,
+      });
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body.today_session).toEqual({
+        status: 'preparing',
+        location_label: null,
+        menu_count: 0,
+      });
+    });
+
+    it('어제(KST) 세션만 있으면 today_session 은 null', async () => {
+      const { bearer, id } = await loginWithTruck();
+      foodTrucks.addSession(id, yesterday, {
+        status: 'closed',
+        locationLabel: '어제 장소',
+        menuCount: 5,
+      });
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body.today_session).toBeNull();
+    });
+
+    it('다른 사장님의 트럭·세션은 보이지 않는다', async () => {
+      const other = await loginWithTruck('code-a', 'owner-a');
+      foodTrucks.addSession(other.id, today, {
+        status: 'open',
+        locationLabel: '남의 장소',
+        menuCount: 2,
+      });
+      const bearer = await login('code-b', 'owner-b');
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+    });
+
+    it('Authorization 헤더가 없으면 401', async () => {
+      const res = await getMine();
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({
+        error: { code: 'UNAUTHORIZED', message: expect.any(String) },
+      });
+    });
+
+    it('세션 조회 중 DB 오류면 500, 원문을 내보내지 않는다', async () => {
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const { bearer } = await loginWithTruck();
+      vi.spyOn(foodTrucks, 'findTodaySession').mockRejectedValueOnce(
+        new Error('db down (secret detail)'),
+      );
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_SERVER_ERROR', message: expect.any(String) },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('secret detail');
+    });
+  });
+
+  it('Swagger 문서에 GET /api/v1/food-trucks/me 가 Bearer 인증·200·401·404·500 으로 있고 today_session 은 nullable', async () => {
+    const res = await request(app.getHttpServer()).get('/api/docs-json');
+
+    expect(res.status).toBe(200);
+    const operation = res.body.paths['/api/v1/food-trucks/me']?.get;
+    expect(operation).toBeDefined();
+    expect(operation.security).toEqual([{ bearer: [] }]);
+    expect(operation.tags).toEqual(['FoodTrucks']);
+    expect(Object.keys(operation.responses).sort()).toEqual([
+      '200',
+      '401',
+      '404',
+      '500',
+    ]);
+    const schema = res.body.components.schemas.MyFoodTruckResponseDto;
+    expect(schema.required).toEqual(
+      expect.arrayContaining(['id', 'name', 'share_url', 'today_session']),
+    );
+    expect(schema.properties.today_session).toMatchObject({
+      nullable: true,
+      allOf: [{ $ref: '#/components/schemas/TodaySessionDto' }],
+    });
+    const sessionSchema = res.body.components.schemas.TodaySessionDto;
+    expect(sessionSchema.properties.location_label).toMatchObject({
+      type: 'string',
+      nullable: true,
     });
   });
 

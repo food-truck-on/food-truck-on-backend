@@ -257,6 +257,13 @@ GET /api/v1/food-trucks/me
 POST /api/v1/food-trucks
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - 사장님 1명당 푸드트럭은 **1대**다(`food_trucks.owner_id` unique). 이미 등록했으면 409 `CONFLICT`. 같은 사장님이 동시에 등록해도 하나만 만들어지고 나머지는 409다.
+> - `name`은 문자열이며 **앞뒤 공백을 제거한 뒤 1~30자**여야 한다. 제거한 값을 저장하고 응답한다.
+> - `share_url`은 손님 공유 페이지 주소로, **프론트 origin + `/t/{share_slug}`** 다. 프론트 origin은 환경 변수 `OAUTH_REDIRECT_URI`(프론트 `/login/callback` 주소)의 origin을 쓴다. 예: `OAUTH_REDIRECT_URI=https://app.example.com/login/callback` → `https://app.example.com/t/a1b2c3d4e5`.
+> - `share_slug`는 서버가 만드는 **소문자+숫자 10자** 무작위 값이다(트럭 이름은 쓰지 않는다). 다른 트럭과 겹치면 새 값으로 최대 3번까지 시도하고, 그래도 겹치면 500이다.
+
 **Request Body**
 
 ```json
@@ -271,9 +278,18 @@ POST /api/v1/food-trucks
 {
   "id": 1,
   "name": "타코야끼 달인",
-  "share_url": "https://......"
+  "share_url": "https://app.example.com/t/a1b2c3d4e5"
 }
 ```
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `name`이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 빈 문자열이거나 30자 초과 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 409 | `CONFLICT` | 이미 등록한 푸드트럭이 있음 (사장님 1명당 1대) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류, 공유 슬러그 생성 3번 연속 충돌 등) |
 
 ---
 

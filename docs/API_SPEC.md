@@ -232,6 +232,17 @@ DELETE /api/v1/users/me
 GET /api/v1/food-trucks/me
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> 현재 사장님의 푸드트럭과 **오늘 영업 세션 요약**을 돌려준다.
+>
+> - 등록한 푸드트럭이 없으면 404 `NOT_FOUND`(프론트는 등록 화면 `FOOD-TRUCK-2`로 보낸다). 다른 사장님의 트럭은 조회되지 않는다.
+> - "오늘"은 **KST(Asia/Seoul) 날짜**다. 서버 시간대와 관계없이 KST 자정(UTC 15:00)에 날짜가 바뀐다.
+> - 오늘 날짜의 영업 세션이 없으면 `today_session`은 `null`이다(어제 세션은 보지 않는다).
+> - `today_session.location_label`은 오늘 영업 위치 이름이며, 아직 위치를 정하지 않았으면 `null`이다.
+> - `today_session.menu_count`는 오늘 세션에 담긴 **세션 메뉴 스냅샷**(`session_menus`) 개수다. 없으면 0.
+> - `share_url`은 `FOOD-TRUCK-2`와 같은 규칙으로 만든다: 프론트 origin(`OAUTH_REDIRECT_URI`의 origin) + `/t/{share_slug}`.
+
 **Request Body** 없음
 
 **Response 200**
@@ -240,7 +251,7 @@ GET /api/v1/food-trucks/me
 {
   "id": 1,
   "name": "타코야끼 달인",
-  "share_url": "https://......",
+  "share_url": "https://app.example.com/t/a1b2c3d4e5",
   "today_session": {
     "status": "preparing | open | closed",
     "location_label": "행복아파트 정문 앞",
@@ -248,6 +259,25 @@ GET /api/v1/food-trucks/me
   }
 }
 ```
+
+오늘 세션이 없을 때:
+
+```json
+{
+  "id": 1,
+  "name": "타코야끼 달인",
+  "share_url": "https://app.example.com/t/a1b2c3d4e5",
+  "today_session": null
+}
+```
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 404 | `NOT_FOUND` | 등록한 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 

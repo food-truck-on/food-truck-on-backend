@@ -6,9 +6,17 @@ import {
 } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
-import type { CreateFoodTruckInput, FoodTruck } from './food-truck.model.js';
+import type {
+  CreateFoodTruckInput,
+  FoodTruck,
+  StoreSessionStatus,
+  TodaySessionSummary,
+} from './food-truck.model.js';
 
 const TABLE = 'food_trucks';
+const SESSIONS_TABLE = 'store_sessions';
+/** 오늘 세션 요약 조회 컬럼. 세션 메뉴 개수는 임베드 집계로 한 번에 가져온다. */
+const TODAY_SESSION_COLUMNS = 'status, location_label, session_menus(count)';
 
 /** `food_trucks` 테이블 행 (snake_case) */
 export interface FoodTruckRow {
@@ -18,6 +26,13 @@ export interface FoodTruckRow {
   share_slug: string;
   created_at: string;
   updated_at: string;
+}
+
+/** `store_sessions` 요약 조회 결과 행. `session_menus(count)` 는 `[{ count }]` 로 온다. */
+export interface TodaySessionRow {
+  status: StoreSessionStatus;
+  location_label: string | null;
+  session_menus: { count: number | string }[] | null;
 }
 
 interface SupabaseErrorLike {
@@ -62,6 +77,18 @@ export function toFoodTruck(row: FoodTruckRow): FoodTruck {
   };
 }
 
+export function toTodaySessionSummary(
+  row: TodaySessionRow,
+): TodaySessionSummary {
+  const count = Number(row.session_menus?.[0]?.count ?? 0);
+  return {
+    status: row.status,
+    locationLabel: row.location_label ?? null,
+    // 숫자로 바꿀 수 없거나 음수인 값은 0 으로 본다.
+    menuCount: Number.isFinite(count) && count >= 0 ? count : 0,
+  };
+}
+
 function mentions(error: SupabaseErrorLike, constraint: string): boolean {
   return (
     error.message.includes(constraint) ||
@@ -88,6 +115,28 @@ export class FoodTrucksRepository {
       throw this.fail('findByOwnerId', error);
     }
     return data ? toFoodTruck(data as FoodTruckRow) : null;
+  }
+
+  /**
+   * 트럭의 `date`(KST `YYYY-MM-DD`) 영업 세션 요약. 세션이 없으면 null.
+   * 상태·위치 이름·세션 메뉴 개수를 한 번의 쿼리로 가져온다.
+   */
+  async findTodaySession(
+    foodTruckId: number,
+    date: string,
+  ): Promise<TodaySessionSummary | null> {
+    const { data, error } = await this.client
+      .from(SESSIONS_TABLE)
+      .select(TODAY_SESSION_COLUMNS)
+      .eq('food_truck_id', foodTruckId)
+      .eq('session_date', date)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findTodaySession', error);
+    }
+    return data
+      ? toTodaySessionSummary(data as unknown as TodaySessionRow)
+      : null;
   }
 
   /**

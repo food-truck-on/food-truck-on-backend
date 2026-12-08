@@ -79,6 +79,81 @@ describe('FoodTrucksRepository', () => {
     ).resolves.toBeNull();
   });
 
+  it('findTodaySession 은 트럭·날짜로 상태·위치·세션 메뉴 수를 한 번에 조회한다', async () => {
+    const { client, calls } = fakeClient({
+      data: {
+        status: 'open',
+        location_label: '행복아파트 정문 앞',
+        session_menus: [{ count: 3 }],
+      },
+      error: null,
+    });
+
+    const session = await new FoodTrucksRepository(client).findTodaySession(
+      1,
+      '2026-12-08',
+    );
+
+    expect(session).toEqual({
+      status: 'open',
+      locationLabel: '행복아파트 정문 앞',
+      menuCount: 3,
+    });
+    expect(calls.filter((c) => c.method === 'from')).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+    ]);
+    expect(calls).toContainEqual({
+      method: 'select',
+      args: ['status, location_label, session_menus(count)'],
+    });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 1] });
+    expect(calls).toContainEqual({
+      method: 'eq',
+      args: ['session_date', '2026-12-08'],
+    });
+    expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
+  });
+
+  it.each<[string, unknown, number]>([
+    ['숫자 count', [{ count: 2 }], 2],
+    ['문자열 count', [{ count: '5' }], 5],
+    ['빈 배열', [], 0],
+    ['null', null, 0],
+    ['숫자로 바꿀 수 없는 문자열', [{ count: 'abc' }], 0],
+    ['음수', [{ count: -1 }], 0],
+  ])(
+    'findTodaySession 은 session_menus(count) 가 %s 이면 menuCount %i',
+    async (_label, sessionMenus, expected) => {
+      const { client } = fakeClient({
+        data: {
+          status: 'preparing',
+          location_label: null,
+          session_menus: sessionMenus,
+        },
+        error: null,
+      });
+
+      const session = await new FoodTrucksRepository(client).findTodaySession(
+        1,
+        '2026-12-08',
+      );
+
+      expect(session).toEqual({
+        status: 'preparing',
+        locationLabel: null,
+        menuCount: expected,
+      });
+    },
+  );
+
+  it('findTodaySession 은 세션이 없으면 null', async () => {
+    const { client } = fakeClient({ data: null, error: null });
+
+    await expect(
+      new FoodTrucksRepository(client).findTodaySession(1, '2026-12-08'),
+    ).resolves.toBeNull();
+  });
+
   it('create 는 snake_case 로 넣고 만든 행을 돌려준다', async () => {
     const { client, calls } = fakeClient({ data: row, error: null });
 
@@ -167,6 +242,7 @@ describe('FoodTrucksRepository', () => {
   it.each<[string, (repo: FoodTrucksRepository) => Promise<unknown>]>([
     ['findByOwnerId', (repo) => repo.findByOwnerId(1)],
     ['create', (repo) => repo.create(input)],
+    ['findTodaySession', (repo) => repo.findTodaySession(1, '2026-12-08')],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾼다',
     async (_name, run) => {

@@ -3,10 +3,12 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { todayKst } from '../common/time/kst.js';
 import type { EnvironmentVariables } from '../config/env.validation.js';
-import type { FoodTruck } from './food-truck.model.js';
+import type { FoodTruck, TodaySessionSummary } from './food-truck.model.js';
 import {
   FoodTruckAlreadyExistsError,
   FoodTrucksRepository,
@@ -18,12 +20,19 @@ import { buildShareUrl, generateShareSlug } from './share-url.js';
 export const SHARE_SLUG_MAX_ATTEMPTS = 3;
 
 const ALREADY_REGISTERED_MESSAGE = '이미 등록된 푸드트럭이 있습니다.';
+const NOT_REGISTERED_MESSAGE = '등록된 푸드트럭이 없습니다.';
 
 /** 등록 결과. 응답에 필요한 값만 담는다. */
 export interface RegisteredFoodTruck {
   id: number;
   name: string;
   shareUrl: string;
+}
+
+/** 내 푸드트럭 조회 결과 (FOOD-TRUCK-1) */
+export interface MyFoodTruck extends RegisteredFoodTruck {
+  /** 오늘(KST) 세션이 없으면 null */
+  todaySession: TodaySessionSummary | null;
 }
 
 @Injectable()
@@ -69,6 +78,24 @@ export class FoodTrucksService {
       `food_trucks.register: share_slug 충돌이 ${SHARE_SLUG_MAX_ATTEMPTS}번 이어짐`,
     );
     throw new InternalServerErrorException();
+  }
+
+  /**
+   * 내 푸드트럭 조회 (FOOD-TRUCK-1).
+   * - 트럭이 없으면 404.
+   * - 오늘(KST) 세션이 없으면 todaySession 은 null.
+   * @param now 오늘 날짜 계산에 쓰는 현재 시각(테스트에서 고정한다)
+   */
+  async getMine(ownerId: number, now: Date = new Date()): Promise<MyFoodTruck> {
+    const foodTruck = await this.foodTrucks.findByOwnerId(ownerId);
+    if (!foodTruck) {
+      throw new NotFoundException(NOT_REGISTERED_MESSAGE);
+    }
+    const todaySession = await this.foodTrucks.findTodaySession(
+      foodTruck.id,
+      todayKst(now),
+    );
+    return { ...this.toRegistered(foodTruck), todaySession };
   }
 
   private toRegistered(foodTruck: FoodTruck): RegisteredFoodTruck {

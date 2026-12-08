@@ -1,16 +1,37 @@
 import type {
   CreateFoodTruckInput,
   FoodTruck,
+  TodaySessionSummary,
 } from '../../src/food-trucks/food-truck.model.js';
 import {
   FoodTruckAlreadyExistsError,
   ShareSlugTakenError,
 } from '../../src/food-trucks/food-trucks.repository.js';
 
-/** 실제 Supabase 대신 쓰는 메모리 푸드트럭 저장소. owner_id·share_slug unique 를 흉내 낸다. */
+/**
+ * 실제 Supabase 대신 쓰는 메모리 푸드트럭 저장소. owner_id·share_slug unique 를 흉내 낸다.
+ * 영업 세션 요약은 `addSession` 으로 (트럭, 날짜) 마다 심어 둔다.
+ */
 export class InMemoryFoodTrucksRepository {
   readonly foodTrucks = new Map<number, FoodTruck>();
+  /** key: `${foodTruckId}:${YYYY-MM-DD}` (store_sessions 의 (food_truck_id, session_date) unique) */
+  readonly sessions = new Map<string, TodaySessionSummary>();
   private nextId = 1;
+
+  addSession(
+    foodTruckId: number,
+    date: string,
+    session: TodaySessionSummary,
+  ): void {
+    this.sessions.set(`${foodTruckId}:${date}`, session);
+  }
+
+  findTodaySession(
+    foodTruckId: number,
+    date: string,
+  ): Promise<TodaySessionSummary | null> {
+    return Promise.resolve(this.sessions.get(`${foodTruckId}:${date}`) ?? null);
+  }
 
   findByOwnerId(ownerId: number): Promise<FoodTruck | null> {
     for (const foodTruck of this.foodTrucks.values()) {
@@ -43,5 +64,6 @@ export class InMemoryFoodTrucksRepository {
 
   clear(): void {
     this.foodTrucks.clear();
+    this.sessions.clear();
   }
 }

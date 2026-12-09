@@ -63,6 +63,26 @@ export class LocationsRepository {
     return ((data ?? []) as LocationRow[]).map(toLocation);
   }
 
+  /**
+   * 트럭의 장소 하나. 없으면(없는 id 이거나 다른 트럭의 장소) null.
+   * 영업 세션 위치 설정(LOCATION-4)이 `location_id` 가 그 트럭의 장소인지 확인하는 데 쓴다.
+   */
+  async findInFoodTruck(
+    foodTruckId: number,
+    locationId: number,
+  ): Promise<Location | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('id', locationId)
+      .eq('food_truck_id', foodTruckId)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findInFoodTruck', error);
+    }
+    return data ? toLocation(data as LocationRow) : null;
+  }
+
   async create(input: CreateLocationInput): Promise<Location> {
     const { data, error } = await this.client
       .from(TABLE)

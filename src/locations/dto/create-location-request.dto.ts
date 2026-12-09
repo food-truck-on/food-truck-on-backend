@@ -14,11 +14,11 @@ export const LOCATION_NAME_MAX_LENGTH = 30;
 export const LOCATION_ADDRESS_MAX_LENGTH = 100;
 
 /** 문자열일 때만 다듬는다. 문자열이 아니면 그대로 두어 IsString 이 400 으로 거절한다. */
-const trimString = ({ value }: { value: unknown }): unknown =>
+export const trimString = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
 /** NaN·Infinity 는 받지 않는다. 문자열("37.1")은 숫자로 바꾸지 않고 400 이다. */
-const FINITE_NUMBER = { allowNaN: false, allowInfinity: false };
+export const FINITE_NUMBER = { allowNaN: false, allowInfinity: false };
 
 export class CreateLocationRequestDto {
   @ApiProperty({

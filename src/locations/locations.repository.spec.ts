@@ -21,6 +21,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     'delete',
     'eq',
     'order',
+    'maybeSingle',
     'single',
   ]) {
     builder[method] = (...args: unknown[]) => {
@@ -145,6 +146,37 @@ describe('LocationsRepository', () => {
     expect(calls.some((c) => c.method === 'single')).toBe(true);
   });
 
+  it('findInFoodTruck 은 id 와 food_truck_id 로 하나를 조회해 도메인 모델로 바꾼다', async () => {
+    const { client, calls } = fakeClient({
+      data: { ...row, latitude: '37.1234567', longitude: '127.1234567' },
+      error: null,
+    });
+
+    const location = await new LocationsRepository(client).findInFoodTruck(
+      3,
+      1,
+    );
+
+    expect(location).toMatchObject({
+      id: 1,
+      foodTruckId: 3,
+      latitude: 37.1234567,
+      longitude: 127.1234567,
+    });
+    expect(calls).toContainEqual({ method: 'from', args: ['locations'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 1] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
+  });
+
+  it('findInFoodTruck 은 행이 없으면(없거나 다른 트럭의 장소) null', async () => {
+    const { client } = fakeClient({ data: null, error: null });
+
+    await expect(
+      new LocationsRepository(client).findInFoodTruck(3, 1),
+    ).resolves.toBeNull();
+  });
+
   it('deleteInFoodTruck 은 id 와 food_truck_id 로 지우고 지운 행이 있으면 true', async () => {
     const { client, calls } = fakeClient({ data: [{ id: 5 }], error: null });
 
@@ -178,6 +210,7 @@ describe('LocationsRepository', () => {
     ['findByFoodTruck', (repo) => repo.findByFoodTruck(3)],
     ['create', (repo) => repo.create(input)],
     ['deleteInFoodTruck', (repo) => repo.deleteInFoodTruck(3, 5)],
+    ['findInFoodTruck', (repo) => repo.findInFoodTruck(3, 1)],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
     async (_name, run) => {

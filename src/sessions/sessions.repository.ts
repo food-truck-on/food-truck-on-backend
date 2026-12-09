@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
 import type {
   CreateStoreSessionInput,
+  SessionLocationPatch,
   SessionMenu,
   StoreSession,
   StoreSessionStatus,
@@ -21,6 +22,10 @@ const UNIQUE_VIOLATION = '23505';
 /** 마이그레이션에서 이름을 지정한 (food_truck_id, session_date) unique 제약 */
 export const SESSION_DATE_UNIQUE_CONSTRAINT =
   'store_sessions_food_truck_id_session_date_key';
+/** PostgreSQL foreign_key_violation */
+const FOREIGN_KEY_VIOLATION = '23503';
+/** `location_id references locations (id)` 의 기본 제약 이름 */
+export const SESSION_LOCATION_FK_CONSTRAINT = 'store_sessions_location_id_fkey';
 
 /**
  * `store_sessions` 테이블 행 (snake_case).
@@ -67,6 +72,17 @@ export class SessionAlreadyExistsError extends Error {
   constructor() {
     super('이미 오늘의 영업 세션이 있습니다.');
     this.name = 'SessionAlreadyExistsError';
+  }
+}
+
+/**
+ * 위치를 바꾸려는 장소가 없음(확인한 뒤 다른 요청이 지움).
+ * 호출자가 404 로 바꾼다. DB 오류 원문은 담지 않는다.
+ */
+export class SessionLocationNotFoundError extends Error {
+  constructor() {
+    super('장소를 찾을 수 없습니다.');
+    this.name = 'SessionLocationNotFoundError';
   }
 }
 
@@ -182,6 +198,48 @@ export class SessionsRepository {
       throw this.fail('create', error);
     }
     return toStoreSession(data as StoreSessionRow);
+  }
+
+  /**
+   * 종료(`closed`)되지 않은 세션의 위치·영업 시간을 바꾼다. 바꾼 세션을 돌려주고,
+   * 갱신된 행이 없으면(세션이 없거나 그 사이 종료됨) null.
+   * `patch.openTime`·`patch.closeTime` 이 undefined 면 그 컬럼은 바꾸지 않는다.
+   * 확인 뒤 장소가 지워져 FK(`store_sessions_location_id_fkey`)를 위반하면 SessionLocationNotFoundError.
+   */
+  async updateLocation(
+    sessionId: number,
+    patch: SessionLocationPatch,
+  ): Promise<StoreSession | null> {
+    const values: Record<string, unknown> = {
+      location_id: patch.locationId,
+      location_label: patch.locationLabel,
+      latitude: patch.latitude,
+      longitude: patch.longitude,
+    };
+    if (patch.openTime !== undefined) {
+      values.open_time = patch.openTime;
+    }
+    if (patch.closeTime !== undefined) {
+      values.close_time = patch.closeTime;
+    }
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update(values)
+      .eq('id', sessionId)
+      .neq('status', 'closed')
+      .select('*');
+    if (error) {
+      if (
+        error.code === FOREIGN_KEY_VIOLATION &&
+        mentions(error, SESSION_LOCATION_FK_CONSTRAINT)
+      ) {
+        this.logger.warn('store_sessions.updateLocation: 장소가 지워짐');
+        throw new SessionLocationNotFoundError();
+      }
+      throw this.fail('updateLocation', error);
+    }
+    const [row] = (data ?? []) as StoreSessionRow[];
+    return row ? toStoreSession(row) : null;
   }
 
   /** 세션 메뉴 스냅샷 목록. id 오름차순. 없으면 빈 배열. */

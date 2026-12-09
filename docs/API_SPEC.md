@@ -460,6 +460,18 @@ DELETE /api/v1/food-trucks/:foodTruckId/locations/:locationId
 PUT /api/v1/sessions/:sessionId/location
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:sessionId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 세션이 없으면 404 `NOT_FOUND`, 있지만 내 트럭의 세션이 아니면 403 `FORBIDDEN`(세션 경로 API 공통 소유자 확인).
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다. 정의되지 않은 필드는 무시한다.
+> - `preparing`·`open` 세션만 바꿀 수 있다(영업 중 이동 가능). `closed` 세션이면 409 `CONFLICT`.
+> - `location_id`를 주면 **그 세션 트럭의 장소**여야 한다. 장소가 없거나 다른 트럭의 장소면 404 `NOT_FOUND`. 생략하거나 `null`이면 지정 장소 없이 직접 입력한 위치로 저장한다(`location_id = null`).
+> - 좌표·이름은 **본문 값**을 저장한다. `location_id`의 장소 값으로 덮지 않는다.
+> - 좌표는 소수 7자리로 저장되며(`numeric(10, 7)`), 응답은 **저장된 값**이다(예: `37.123456789` → `37.1234568`).
+> - `open_time`·`close_time`: 선택. 생략하면 기존 값을 유지하고, `null`이면 비운다. 둘 사이 순서는 검사하지 않는다(자정을 넘는 영업, 예: `18:00`~`02:00` 가능).
+> - 동시 요청: 세션을 확인한 뒤 다른 요청이 먼저 영업을 종료해 갱신된 행이 없으면 409 `CONFLICT`(값은 바꾸지 않는다). 확인한 뒤 장소가 지워졌으면 404 `NOT_FOUND`.
+
 **Request Body**
 
 ```json
@@ -467,9 +479,20 @@ PUT /api/v1/sessions/:sessionId/location
   "location_id": 1,
   "latitude": 37.1234567,
   "longitude": 127.1234567,
-  "location_label": "행복아파트 정문 앞"
+  "location_label": "행복아파트 정문 앞",
+  "open_time": "11:00",
+  "close_time": "20:00"
 }
 ```
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `location_id` | integer \| null | 선택 | 자주 가는 장소 id(양의 정수). 그 트럭의 장소여야 함. 생략·`null`이면 지정 장소 없음 |
+| `latitude` | number | 필수 | 위도 -90~90. 문자열(`"37.1"`)은 받지 않음 |
+| `longitude` | number | 필수 | 경도 -180~180. 문자열은 받지 않음 |
+| `location_label` | string | 필수 | 영업 위치 이름. **앞뒤 공백을 제거한 뒤 1~100자** |
+| `open_time` | string \| null | 선택 | 영업 시작 시간 `HH:mm`(`00:00`~`23:59`, `^([01]\d\|2[0-3]):[0-5]\d$`). `24:00`·`9:00`·`12:60`은 400. 생략하면 유지, `null`이면 비움 |
+| `close_time` | string \| null | 선택 | 영업 종료 시간. 형식·생략·`null` 규칙은 `open_time`과 같음 |
 
 **Response 200**
 
@@ -478,9 +501,31 @@ PUT /api/v1/sessions/:sessionId/location
   "session_id": 1,
   "location_label": "행복아파트 정문 앞",
   "latitude": 37.1234567,
-  "longitude": 127.1234567
+  "longitude": 127.1234567,
+  "open_time": "11:00",
+  "close_time": "20:00"
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `session_id` | integer | 영업 세션 id |
+| `location_label` | string | 앞뒤 공백을 제거해 저장한 영업 위치 이름 |
+| `latitude` | number | 저장된 위도(소수 7자리) |
+| `longitude` | number | 저장된 경도(소수 7자리) |
+| `open_time` | string \| null | 저장된 영업 시작 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `close_time` | string \| null | 저장된 영업 종료 시간(`HH:mm`). 정하지 않았으면 `null` |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:sessionId`가 양의 정수가 아니거나, 본문 값이 없거나 형식·길이·범위를 벗어남 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님 트럭의 세션 (`내 영업 세션이 아닙니다.`) |
+| 404 | `NOT_FOUND` | 세션이 없음(`영업 세션을 찾을 수 없습니다.`), 또는 `location_id`의 장소가 없거나 그 트럭의 장소가 아님(`장소를 찾을 수 없습니다.`) |
+| 409 | `CONFLICT` | 영업이 종료된(`closed`) 세션이거나, 확인한 뒤 다른 요청이 먼저 영업을 종료함 (`영업이 종료된 세션은 위치를 바꿀 수 없습니다.`) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1005,6 +1050,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | AUTH-2                 | Request Body가 `access_token`           | `refresh_token`        | 설명이 refresh\_token 검증·교체 흐름임          |
 | CUSTOMER-1 | 목록 항목에 `share_slug` 없음 | 항목마다 `share_slug` 추가 | 목록에서 상세(CUSTOMER-2)·공유 페이지로 이동하려면 슬러그가 필요함 |
 | LOCATION-1, LOCATION-2 | 일부 예시의 `longitude`가 `37.x`             | `127.x`                | 같은 API 응답 예시는 `127.x`이고, 국내 경도 범위가 맞음 |
+| LOCATION-4 | 본문·응답에 영업 시간 없음 | 선택 필드 `open_time`·`close_time`(`HH:mm`) 추가, 응답에도 포함 | 손님 화면 영업 시간 입력 경로가 없어서 |
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
 | STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |

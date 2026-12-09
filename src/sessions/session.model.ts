@@ -28,6 +28,19 @@ export interface CreateStoreSessionInput {
   sessionDate: string;
 }
 
+/**
+ * 세션 위치 설정 값(LOCATION-4).
+ * `openTime`·`closeTime` 은 `HH:mm` 또는 null(비움). undefined 면 기존 값을 바꾸지 않는다.
+ */
+export interface SessionLocationPatch {
+  locationId: number | null;
+  locationLabel: string;
+  latitude: number;
+  longitude: number;
+  openTime?: string | null;
+  closeTime?: string | null;
+}
+
 /** 세션 메뉴 스냅샷(`session_menus`). 오픈 때 판매 중 메뉴의 이름·가격을 저장한다. */
 export interface SessionMenu {
   id: number;

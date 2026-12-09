@@ -525,7 +525,12 @@ describe('Customer nearby (e2e)', () => {
     expect(op).toBeDefined();
     expect(op.security).toBeUndefined();
     expect(op.tags).toEqual(['Customer']);
-    expect(Object.keys(op.responses).sort()).toEqual(['200', '400', '500']);
+    expect(Object.keys(op.responses).sort()).toEqual([
+      '200',
+      '400',
+      '429',
+      '500',
+    ]);
     const params = (
       op.parameters as { name: string; in: string; required: boolean }[]
     )

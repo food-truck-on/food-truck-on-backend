@@ -5,6 +5,7 @@ import {
   PATH_METADATA,
 } from '@nestjs/common/constants.js';
 import { HttpStatus, RequestMethod } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { CustomerController } from './customer.controller.js';
 import type {
   CustomerService,
@@ -115,7 +116,7 @@ describe('CustomerController', () => {
     ]);
   });
 
-  it('findNearby 는 GET customer/food-trucks/nearby, 200, 가드 없음', () => {
+  it('findNearby 는 GET customer/food-trucks/nearby, 200, 메서드 가드 없음', () => {
     const method = handler('findNearby');
 
     expect(Reflect.getMetadata(METHOD_METADATA, method)).toBe(
@@ -125,10 +126,13 @@ describe('CustomerController', () => {
       'customer/food-trucks/nearby',
     );
     expect(Reflect.getMetadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.OK);
-    expect(
-      Reflect.getMetadata(GUARDS_METADATA, CustomerController),
-    ).toBeUndefined();
     expect(Reflect.getMetadata(GUARDS_METADATA, method)).toBeUndefined();
+  });
+
+  it('컨트롤러에는 요청 수 제한 가드(ThrottlerGuard)만 걸린다(인증 가드 없음)', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, CustomerController)).toEqual([
+      ThrottlerGuard,
+    ]);
   });
 
   const detail: FoodTruckDetailView = {
@@ -202,7 +206,7 @@ describe('CustomerController', () => {
     expect(findByShareSlug).toHaveBeenCalledWith('a1b2c3d4e5', null);
   });
 
-  it('findByShareSlug 는 GET customer/food-trucks/:shareSlug, 200, 가드 없음', () => {
+  it('findByShareSlug 는 GET customer/food-trucks/:shareSlug, 200, 메서드 가드 없음', () => {
     const method = handler('findByShareSlug');
 
     expect(Reflect.getMetadata(METHOD_METADATA, method)).toBe(

@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
   type ArgumentsHost,
 } from '@nestjs/common';
+import { ThrottlerException } from '@nestjs/throttler';
 import type { MockInstance } from 'vitest';
 import { HttpExceptionFilter } from './http-exception.filter.js';
 
@@ -45,6 +46,7 @@ describe('HttpExceptionFilter', () => {
     [new ForbiddenException('권한 없음'), 403, 'FORBIDDEN'],
     [new NotFoundException('없음'), 404, 'NOT_FOUND'],
     [new ConflictException('충돌'), 409, 'CONFLICT'],
+    [new ThrottlerException('요청이 너무 많음'), 429, 'TOO_MANY_REQUESTS'],
   ])('%s 를 상태 %i, code %s 로 바꾼다', (exception, status, code) => {
     const { host, status: statusFn, json } = createHost();
 
@@ -125,7 +127,6 @@ describe('HttpExceptionFilter', () => {
 
   it.each([
     [HttpStatus.UNPROCESSABLE_ENTITY, 'UNPROCESSABLE_ENTITY'],
-    [HttpStatus.TOO_MANY_REQUESTS, 'TOO_MANY_REQUESTS'],
     [HttpStatus.METHOD_NOT_ALLOWED, 'METHOD_NOT_ALLOWED'],
   ])(
     '매핑 표에 없는 4xx(%i)는 상태를 유지하고 code 는 %s 로 답한다',
@@ -162,14 +163,18 @@ describe('HttpExceptionFilter', () => {
     const { host } = createHost();
 
     filter.catch(new NotFoundException('없음'), host);
-    expect(warn).not.toHaveBeenCalled();
-
     filter.catch(
       new HttpException('too many', HttpStatus.TOO_MANY_REQUESTS),
       host,
     );
+    expect(warn).not.toHaveBeenCalled();
+
+    filter.catch(
+      new HttpException('unprocessable', HttpStatus.UNPROCESSABLE_ENTITY),
+      host,
+    );
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain('429');
+    expect(warn.mock.calls[0]?.[0]).toContain('422');
   });
 
   it('body-parser 오류(type 문자열, expose=true, 4xx)는 그 상태와 HTTP 상태 이름 code 로 답한다', () => {

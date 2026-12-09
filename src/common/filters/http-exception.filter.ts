@@ -21,6 +21,7 @@ const STATUS_CODE_MAP: Partial<Record<number, string>> = {
   [HttpStatus.FORBIDDEN]: 'FORBIDDEN',
   [HttpStatus.NOT_FOUND]: 'NOT_FOUND',
   [HttpStatus.CONFLICT]: 'CONFLICT',
+  [HttpStatus.TOO_MANY_REQUESTS]: 'TOO_MANY_REQUESTS',
 };
 
 const INTERNAL_ERROR_CODE = 'INTERNAL_SERVER_ERROR';

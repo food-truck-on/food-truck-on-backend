@@ -22,6 +22,9 @@ export default defineConfig({
       GOOGLE_CLIENT_ID: 'test-google-client-id',
       GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
       OAUTH_REDIRECT_URI: 'http://localhost:5173/login/callback',
+      // 손님 API 요청 수 제한. 다른 e2e 가 한 파일에서 60회 넘게 불러도 걸리지 않게 크게 둔다.
+      // 제한 동작은 test/customer-rate-limit.e2e-spec.ts 가 낮은 값으로 따로 확인한다.
+      CUSTOMER_RATE_LIMIT_PER_MINUTE: '100000',
     },
   },
 });

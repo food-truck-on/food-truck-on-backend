@@ -2,6 +2,7 @@ import type {
   CreateFoodTruckInput,
   FoodTruck,
   TodaySessionSummary,
+  UpdateFoodTruckInput,
 } from '../../src/food-trucks/food-truck.model.js';
 import {
   FoodTruckAlreadyExistsError,
@@ -96,12 +97,29 @@ export class InMemoryFoodTrucksRepository {
     const foodTruck: FoodTruck = {
       id: this.nextId,
       ...input,
+      description: input.description ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
     this.foodTrucks.set(foodTruck.id, foodTruck);
     this.nextId += 1;
     return Promise.resolve(foodTruck);
+  }
+
+  /** 실제 저장소처럼 이름·소개글만 바꾸고(share_slug·owner 는 그대로) updatedAt 을 갱신한다. 없으면 null. */
+  update(id: number, input: UpdateFoodTruckInput): Promise<FoodTruck | null> {
+    const existing = this.foodTrucks.get(id);
+    if (!existing) {
+      return Promise.resolve(null);
+    }
+    const updated: FoodTruck = {
+      ...existing,
+      name: input.name,
+      description: input.description,
+      updatedAt: new Date(),
+    };
+    this.foodTrucks.set(id, updated);
+    return Promise.resolve(updated);
   }
 
   clear(): void {

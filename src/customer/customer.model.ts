@@ -35,6 +35,8 @@ export interface NearbySessionCandidate {
 export interface CustomerFoodTruck {
   id: number;
   name: string;
+  /** 소개글. 없으면 null */
+  description: string | null;
 }
 
 /** 트럭의 오늘(KST) 세션 중 손님 화면에 필요한 값 */

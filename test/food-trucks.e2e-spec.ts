@@ -111,9 +111,15 @@ describe('FoodTrucks (e2e)', () => {
       expect(res.body).toEqual({
         id: expect.any(Number),
         name: '타코야끼 달인',
+        description: null,
         share_url: expect.any(String),
       });
-      expect(Object.keys(res.body).sort()).toEqual(['id', 'name', 'share_url']);
+      expect(Object.keys(res.body).sort()).toEqual([
+        'description',
+        'id',
+        'name',
+        'share_url',
+      ]);
       const shareUrl = res.body.share_url as string;
       const prefix = `${frontOrigin}/t/`;
       expect(shareUrl.startsWith(prefix)).toBe(true);
@@ -133,6 +139,49 @@ describe('FoodTrucks (e2e)', () => {
       expect(foodTrucks.foodTrucks.get(res.body.id as number)?.name).toBe(
         '붕어빵 트럭',
       );
+    });
+
+    it('소개글을 앞뒤 공백을 제거해 저장하고 응답한다', async () => {
+      const bearer = await login();
+
+      const res = await register(
+        { name: '붕어빵 트럭', description: '  팥이 꽉 찬 붕어빵  ' },
+        bearer,
+      );
+
+      expect(res.status).toBe(201);
+      expect(res.body.description).toBe('팥이 꽉 찬 붕어빵');
+      expect(
+        foodTrucks.foodTrucks.get(res.body.id as number)?.description,
+      ).toBe('팥이 꽉 찬 붕어빵');
+    });
+
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['빈 문자열', ''],
+      ['공백만', '   '],
+    ])('소개글이 %s 이면 null 로 저장한다', async (_label, description) => {
+      const bearer = await login();
+
+      const res = await register({ name: '트럭', description }, bearer);
+
+      expect(res.status).toBe(201);
+      expect(res.body.description).toBeNull();
+      expect(
+        foodTrucks.foodTrucks.get(res.body.id as number)?.description,
+      ).toBeNull();
+    });
+
+    it('200자 소개글은 받는다', async () => {
+      const bearer = await login();
+
+      const res = await register(
+        { name: '트럭', description: '가'.repeat(200) },
+        bearer,
+      );
+
+      expect(res.status).toBe(201);
+      expect(res.body.description).toHaveLength(200);
     });
 
     it('30자 이름은 받는다', async () => {
@@ -175,6 +224,9 @@ describe('FoodTrucks (e2e)', () => {
       ['숫자 타입', { name: 123 }],
       ['null', { name: null }],
       ['배열', { name: ['타코'] }],
+      ['소개글 201자', { name: '트럭', description: '가'.repeat(201) }],
+      ['소개글 숫자', { name: '트럭', description: 123 }],
+      ['소개글 배열', { name: '트럭', description: ['소개'] }],
     ])('%s 이면 400 BAD_REQUEST', async (_label, body) => {
       const bearer = await login();
 
@@ -254,6 +306,7 @@ describe('FoodTrucks (e2e)', () => {
       expect(res.body).toEqual({
         id,
         name: '타코야끼 달인',
+        description: null,
         share_url: shareUrl,
         today_session: null,
       });
@@ -277,6 +330,7 @@ describe('FoodTrucks (e2e)', () => {
         menu_count: 3,
       });
       expect(Object.keys(res.body).sort()).toEqual([
+        'description',
         'id',
         'name',
         'share_url',
@@ -407,6 +461,250 @@ describe('FoodTrucks (e2e)', () => {
         error: { code: 'INTERNAL_SERVER_ERROR', message: expect.any(String) },
       });
       expect(JSON.stringify(res.body)).not.toContain('secret detail');
+    });
+  });
+
+  describe('PUT /api/v1/food-trucks/:foodTruckId', () => {
+    function update(path: string, body: unknown, authorization?: string) {
+      const req = request(app.getHttpServer())
+        .put(`/api/v1/food-trucks/${path}`)
+        .send(body as object);
+      return authorization === undefined
+        ? req
+        : req.set('Authorization', authorization);
+    }
+
+    async function loginWithTruck(code = 'code-1', providerId = 'kakao-owner') {
+      const bearer = await login(code, providerId);
+      const res = await register(
+        { name: '타코야끼 달인', description: '예전 소개' },
+        bearer,
+      ).expect(201);
+      return {
+        bearer,
+        id: res.body.id as number,
+        shareUrl: res.body.share_url as string,
+      };
+    }
+
+    it('200 으로 이름·소개글을 바꾸고(앞뒤 공백 제거) DB 에 반영한다. share_url 은 그대로', async () => {
+      const { bearer, id, shareUrl } = await loginWithTruck();
+      const slug = foodTrucks.foodTrucks.get(id)?.shareSlug;
+
+      const res = await update(
+        String(id),
+        { name: '  타코야끼 명인  ', description: '  새 소개글  ' },
+        bearer,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id,
+        name: '타코야끼 명인',
+        description: '새 소개글',
+        share_url: shareUrl,
+      });
+      const saved = foodTrucks.foodTrucks.get(id);
+      expect(saved?.name).toBe('타코야끼 명인');
+      expect(saved?.description).toBe('새 소개글');
+      expect(saved?.shareSlug).toBe(slug);
+      expect(foodTrucks.foodTrucks.size).toBe(1);
+
+      // 내 트럭 조회(FOOD-TRUCK-1)에도 반영된다.
+      const mine = await getMine(bearer).expect(200);
+      expect(mine.body).toMatchObject({
+        name: '타코야끼 명인',
+        description: '새 소개글',
+        share_url: shareUrl,
+      });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['생략', {}],
+      ['null', { description: null }],
+      ['빈 문자열', { description: '' }],
+      ['공백만', { description: '   ' }],
+    ])(
+      '소개글을 %s 로 보내면 null 로 저장한다(PUT: 생략도 지움)',
+      async (_label, extra) => {
+        const { bearer, id } = await loginWithTruck();
+
+        const res = await update(
+          String(id),
+          { name: '타코야끼 달인', ...extra },
+          bearer,
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.body.description).toBeNull();
+        expect(foodTrucks.foodTrucks.get(id)?.description).toBeNull();
+      },
+    );
+
+    it('30자 이름·200자 소개글은 받는다', async () => {
+      const { bearer, id } = await loginWithTruck();
+
+      const res = await update(
+        String(id),
+        { name: '가'.repeat(30), description: '나'.repeat(200) },
+        bearer,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.body.name).toHaveLength(30);
+      expect(res.body.description).toHaveLength(200);
+    });
+
+    it('본문의 share_slug·owner_id 는 무시한다(공유 주소·소유자는 바뀌지 않음)', async () => {
+      const { bearer, id, shareUrl } = await loginWithTruck();
+      const before = foodTrucks.foodTrucks.get(id);
+
+      const res = await update(
+        String(id),
+        { name: '새 이름', share_slug: 'hijacked00', owner_id: 999 },
+        bearer,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.body.share_url).toBe(shareUrl);
+      const after = foodTrucks.foodTrucks.get(id);
+      expect(after?.shareSlug).toBe(before?.shareSlug);
+      expect(after?.ownerId).toBe(before?.ownerId);
+    });
+
+    it('다른 사장님의 트럭이면 403 FORBIDDEN, 바뀌지 않는다', async () => {
+      const { id } = await loginWithTruck('code-a', 'owner-a');
+      const other = await login('code-b', 'owner-b');
+
+      const res = await update(String(id), { name: '뺏은 이름' }, other);
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({
+        error: { code: 'FORBIDDEN', message: expect.any(String) },
+      });
+      expect(foodTrucks.foodTrucks.get(id)?.name).toBe('타코야끼 달인');
+      expect(foodTrucks.foodTrucks.get(id)?.description).toBe('예전 소개');
+    });
+
+    it('트럭이 없으면 404 NOT_FOUND', async () => {
+      const { bearer, id } = await loginWithTruck();
+
+      const res = await update(String(id + 100), { name: '새 이름' }, bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({
+        error: { code: 'NOT_FOUND', message: expect.any(String) },
+      });
+    });
+
+    it('Authorization 헤더가 없으면 401, 바뀌지 않는다', async () => {
+      const { id } = await loginWithTruck();
+
+      const res = await update(String(id), { name: '새 이름' });
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({
+        error: { code: 'UNAUTHORIZED', message: expect.any(String) },
+      });
+      expect(foodTrucks.foodTrucks.get(id)?.name).toBe('타코야끼 달인');
+    });
+
+    it.each<[string, unknown]>([
+      ['name 없음', { description: '소개' }],
+      ['name 빈 문자열', { name: '' }],
+      ['name 공백만', { name: '   ' }],
+      ['name 31자', { name: '가'.repeat(31) }],
+      ['name 숫자', { name: 123 }],
+      ['name null', { name: null }],
+      ['소개글 201자', { name: '트럭', description: '가'.repeat(201) }],
+      [
+        '공백 제거 전 201자를 넘어도 제거 후 201자',
+        { name: '트럭', description: ` ${'가'.repeat(201)} ` },
+      ],
+      ['소개글 숫자', { name: '트럭', description: 123 }],
+      ['소개글 boolean', { name: '트럭', description: false }],
+      ['소개글 객체', { name: '트럭', description: { text: '소개' } }],
+    ])('%s 이면 400 BAD_REQUEST, 바뀌지 않는다', async (_label, body) => {
+      const { bearer, id } = await loginWithTruck();
+
+      const res = await update(String(id), body, bearer);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(badRequestBody);
+      expect(foodTrucks.foodTrucks.get(id)?.name).toBe('타코야끼 달인');
+      expect(foodTrucks.foodTrucks.get(id)?.description).toBe('예전 소개');
+    });
+
+    it.each(['abc', '0', '01', '-1', '1.0', '1e3', '+1', '%201', '1%20'])(
+      'foodTruckId 가 %s 이면 400 BAD_REQUEST',
+      async (path) => {
+        const bearer = await login();
+
+        const res = await update(path, { name: '새 이름' }, bearer);
+
+        expect(res.status).toBe(400);
+        expect(res.body).toEqual(badRequestBody);
+      },
+    );
+
+    it('본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다', async () => {
+      const { id } = await loginWithTruck('code-a', 'owner-a');
+      const other = await login('code-b', 'owner-b');
+
+      const forbidden = await update(String(id), { name: '' }, other);
+      const missing = await update(String(id + 100), { name: '' }, other);
+
+      expect(forbidden.status).toBe(400);
+      expect(missing.status).toBe(400);
+    });
+
+    it('저장 중 DB 오류면 500, 원문을 내보내지 않는다', async () => {
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const { bearer, id } = await loginWithTruck();
+      vi.spyOn(foodTrucks, 'update').mockRejectedValueOnce(
+        new Error('db down (secret detail)'),
+      );
+
+      const res = await update(String(id), { name: '새 이름' }, bearer);
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_SERVER_ERROR', message: expect.any(String) },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('secret detail');
+    });
+  });
+
+  it('Swagger 문서에 PUT /api/v1/food-trucks/{foodTruckId} 가 Bearer 인증·200·400·401·403·404·500 으로 있고 description 은 nullable', async () => {
+    const res = await request(app.getHttpServer()).get('/api/docs-json');
+
+    expect(res.status).toBe(200);
+    const operation = res.body.paths['/api/v1/food-trucks/{foodTruckId}']?.put;
+    expect(operation).toBeDefined();
+    expect(operation.security).toEqual([{ bearer: [] }]);
+    expect(operation.tags).toEqual(['FoodTrucks']);
+    expect(Object.keys(operation.responses).sort()).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
+      '404',
+      '500',
+    ]);
+    const response = res.body.components.schemas.FoodTruckResponseDto;
+    expect(response.required).toEqual(
+      expect.arrayContaining(['id', 'name', 'description', 'share_url']),
+    );
+    expect(response.properties.description).toMatchObject({
+      type: 'string',
+      nullable: true,
+    });
+    const body = res.body.components.schemas.UpdateFoodTruckRequestDto;
+    expect(body.required).toEqual(['name']);
+    expect(body.properties.description).toMatchObject({
+      type: 'string',
+      nullable: true,
+      maxLength: 200,
     });
   });
 

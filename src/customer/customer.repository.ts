@@ -25,7 +25,7 @@ const MENUS_TABLE = 'menus';
 const SESSION_MENUS_TABLE = 'session_menus';
 
 /** CUSTOMER-2 에서 읽는 컬럼. 사장님 정보(owner_id)·내부 날짜는 읽지 않는다. */
-export const DETAIL_FOOD_TRUCK_COLUMNS = 'id, name';
+export const DETAIL_FOOD_TRUCK_COLUMNS = 'id, name, description';
 export const DETAIL_SESSION_COLUMNS =
   'id, status, location_label, latitude, longitude, open_time, close_time';
 export const DETAIL_MENU_COLUMNS = 'id, name, price, sold_out_date';
@@ -67,6 +67,7 @@ export interface NearbyCandidateRow {
 interface DetailFoodTruckRow {
   id: number;
   name: string;
+  description: string | null;
 }
 
 /** latitude·longitude 는 numeric(10, 7) 이라 PostgREST 가 문자열로 줄 수도 있다. */
@@ -197,7 +198,7 @@ export class CustomerRepository {
     return rows.slice(0, NEARBY_MAX_CANDIDATES).map(toNearbySessionCandidate);
   }
 
-  /** CUSTOMER-2. 공유 슬러그(unique)로 트럭을 찾는다. 없으면 null. id·이름만 읽는다. */
+  /** CUSTOMER-2. 공유 슬러그(unique)로 트럭을 찾는다. 없으면 null. id·이름·소개글만 읽는다. */
   async findFoodTruckByShareSlug(
     shareSlug: string,
   ): Promise<CustomerFoodTruck | null> {
@@ -213,7 +214,11 @@ export class CustomerRepository {
       return null;
     }
     const row = data as unknown as DetailFoodTruckRow;
-    return { id: Number(row.id), name: row.name };
+    return {
+      id: Number(row.id),
+      name: row.name,
+      description: row.description ?? null,
+    };
   }
 
   /** CUSTOMER-2. 트럭의 `date`(KST `YYYY-MM-DD`) 세션(상태 무관). 없으면 null. (트럭·날짜는 unique) */

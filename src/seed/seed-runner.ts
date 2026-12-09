@@ -310,6 +310,7 @@ export class SeedRunner {
         plan.map(({ key, truck }) => ({
           owner_id: ownerIds.get(key),
           name: truck.name,
+          description: truck.description,
           share_slug: truck.shareSlug,
         })),
         { onConflict: FOOD_TRUCKS_ON_CONFLICT },

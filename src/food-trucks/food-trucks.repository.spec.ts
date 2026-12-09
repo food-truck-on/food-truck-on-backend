@@ -28,7 +28,14 @@ function fakeClient(...results: FakeResult[]) {
   function builderFor(result: FakeResult) {
     const builder = Promise.resolve(result) as Promise<unknown> &
       Record<string, unknown>;
-    for (const method of ['select', 'insert', 'eq', 'maybeSingle', 'single']) {
+    for (const method of [
+      'select',
+      'insert',
+      'update',
+      'eq',
+      'maybeSingle',
+      'single',
+    ]) {
       builder[method] = (...args: unknown[]) => {
         calls.push({ method, args });
         return builder;
@@ -51,6 +58,7 @@ const row: FoodTruckRow = {
   id: 1,
   owner_id: 7,
   name: '타코야끼 달인',
+  description: '겉바속촉 타코야끼',
   share_slug: 'a1b2c3d4e5',
   created_at: '2026-12-08T00:00:00.000Z',
   updated_at: '2026-12-08T00:00:00.000Z',
@@ -77,6 +85,7 @@ describe('FoodTrucksRepository', () => {
       id: 1,
       ownerId: 7,
       name: '타코야끼 달인',
+      description: '겉바속촉 타코야끼',
       shareSlug: 'a1b2c3d4e5',
       createdAt: new Date('2026-12-08T00:00:00.000Z'),
       updatedAt: new Date('2026-12-08T00:00:00.000Z'),
@@ -300,10 +309,88 @@ describe('FoodTrucksRepository', () => {
     expect(calls).toContainEqual({ method: 'from', args: ['food_trucks'] });
     expect(calls).toContainEqual({
       method: 'insert',
-      args: [{ owner_id: 7, name: '타코야끼 달인', share_slug: 'a1b2c3d4e5' }],
+      args: [
+        {
+          owner_id: 7,
+          name: '타코야끼 달인',
+          description: null,
+          share_slug: 'a1b2c3d4e5',
+        },
+      ],
     });
     expect(calls).toContainEqual({ method: 'select', args: ['*'] });
     expect(calls.some((c) => c.method === 'single')).toBe(true);
+  });
+
+  it('create 는 소개글을 description 으로 넣는다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    await new FoodTrucksRepository(client).create({
+      ...input,
+      description: '겉바속촉 타코야끼',
+    });
+
+    expect(calls).toContainEqual({
+      method: 'insert',
+      args: [
+        {
+          owner_id: 7,
+          name: '타코야끼 달인',
+          description: '겉바속촉 타코야끼',
+          share_slug: 'a1b2c3d4e5',
+        },
+      ],
+    });
+  });
+
+  it('행의 description 이 null 이면 도메인 모델도 null', async () => {
+    const { client } = fakeClient({
+      data: { ...row, description: null },
+      error: null,
+    });
+
+    const foodTruck = await new FoodTrucksRepository(client).findById(1);
+
+    expect(foodTruck?.description).toBeNull();
+  });
+
+  it('update 는 id 로 좁혀 name·description 만 바꾸고 바꾼 행을 돌려준다(share_slug·owner_id 는 보내지 않음)', async () => {
+    const updatedRow: FoodTruckRow = {
+      ...row,
+      name: '새 이름',
+      description: null,
+    };
+    const { client, calls } = fakeClient({ data: [updatedRow], error: null });
+
+    const foodTruck = await new FoodTrucksRepository(client).update(1, {
+      name: '새 이름',
+      description: null,
+    });
+
+    expect(foodTruck).toMatchObject({
+      id: 1,
+      name: '새 이름',
+      description: null,
+      shareSlug: 'a1b2c3d4e5',
+    });
+    expect(calls).toContainEqual({ method: 'from', args: ['food_trucks'] });
+    expect(calls).toContainEqual({
+      method: 'update',
+      args: [{ name: '새 이름', description: null }],
+    });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 1] });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+  });
+
+  it('update 는 바꾼 행이 없으면 null', async () => {
+    const { client } = fakeClient({ data: [], error: null });
+
+    await expect(
+      new FoodTrucksRepository(client).update(1, {
+        name: '새 이름',
+        description: null,
+      }),
+    ).resolves.toBeNull();
   });
 
   it('create 는 owner 제약 위반(23505)이면 원문 없이 FoodTruckAlreadyExistsError', async () => {
@@ -380,6 +467,10 @@ describe('FoodTrucksRepository', () => {
     ['findById', (repo) => repo.findById(1)],
     ['findByOwnerId', (repo) => repo.findByOwnerId(1)],
     ['create', (repo) => repo.create(input)],
+    [
+      'update',
+      (repo) => repo.update(1, { name: '새 이름', description: null }),
+    ],
     ['findTodaySession', (repo) => repo.findTodaySession(1, '2026-12-08')],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾼다',

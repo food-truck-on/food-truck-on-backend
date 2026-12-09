@@ -693,10 +693,18 @@ POST /api/v1/sessions/:sessionId/menus/import-yesterday
 PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
 ```
 
-> 품절 상태만 반전시킨다.
+> 인증 필요 (`Authorization: Bearer <access_token>`)
 >
-> - 품절로 변경: `is_sold_out = true`, `sold_out_date = 오늘`
-> - 품절 해제: `is_sold_out = false`, `sold_out_date = null`
+> 품절 상태만 반전시킨다. 날짜는 모두 **KST(Asia/Seoul) 기준 오늘**이다.
+>
+> - `:foodTruckId`·`:menuId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4와 같은 소유자 확인).
+> - 메뉴가 없거나 **그 트럭의 메뉴가 아니면** 404 `NOT_FOUND`.
+> - 토글 규칙 (`is_sold_out = (sold_out_date == 오늘)`, MENU-1과 같은 계산):
+>   - 오늘 품절(`sold_out_date == 오늘`)이면 품절 해제: `is_sold_out = false`, `sold_out_date = null`
+>   - 그 밖(`sold_out_date`가 null이거나 **어제 이전 날짜**)이면 품절로 변경: `is_sold_out = true`, `sold_out_date = 오늘`. 어제 품절로 바꾼 메뉴는 오늘은 품절이 아니므로 해제가 아니라 품절이 된다.
+> - 동시 요청: 메뉴를 읽은 뒤 `sold_out_date`가 **읽은 값과 같을 때만** 갱신한다. 그 사이 다른 요청이 품절 상태를 먼저 바꿨거나 메뉴가 지워져 갱신된 행이 없으면 409 `CONFLICT`(값은 바꾸지 않는다). 다시 요청하면 된다.
+> - 본문은 받지 않는다(보내도 무시한다).
 
 **Request Body** 없음
 
@@ -710,6 +718,24 @@ PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
   "sold_out_date": "2026-09-09"
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 메뉴 id |
+| `name` | string | 메뉴 이름 |
+| `is_sold_out` | boolean | 토글 후 오늘(KST) 품절인지 |
+| `sold_out_date` | string \| null | 품절로 바꾼 날(KST, `YYYY-MM-DD`). 품절이면 오늘, 해제면 `null` |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`·`:menuId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없거나, 그 트럭의 메뉴가 아니거나 없음 |
+| 409 | `CONFLICT` | 메뉴를 읽은 뒤 다른 요청이 품절 상태를 먼저 바꿨거나 메뉴가 지워짐 (다시 시도) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 

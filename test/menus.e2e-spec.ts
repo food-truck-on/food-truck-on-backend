@@ -121,6 +121,19 @@ describe('Menus (e2e)', () => {
     );
   }
 
+  function toggle(
+    truckId: number | string,
+    menuId: number | string,
+    authorization?: string,
+  ) {
+    return withAuth(
+      request(app.getHttpServer()).put(
+        `/api/v1/food-trucks/${seg(truckId)}/menus/${seg(menuId)}/sold-out`,
+      ),
+      authorization,
+    );
+  }
+
   beforeAll(async () => {
     users = new InMemoryUsersRepository();
     foodTrucks = new InMemoryFoodTrucksRepository();
@@ -588,6 +601,224 @@ describe('Menus (e2e)', () => {
     });
   });
 
+  describe('PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out', () => {
+    async function ownerWithMenu() {
+      const owned = await owner();
+      const created = await add(owned.truckId, takoyaki, owned.bearer).expect(
+        201,
+      );
+      return { ...owned, menuId: created.body.id as number };
+    }
+
+    it('두 번 토글하면 품절 → 해제로 돌아오고, 목록의 is_sold_out 과 같다', async () => {
+      const { bearer, truckId, menuId } = await ownerWithMenu();
+
+      const first = await toggle(truckId, menuId, bearer);
+
+      expect(first.status).toBe(200);
+      expect(first.body).toEqual({
+        id: menuId,
+        name: takoyaki.name,
+        is_sold_out: true,
+        sold_out_date: TODAY,
+      });
+      expect(menus.menus.get(menuId)?.soldOutDate).toBe(TODAY);
+      const afterFirst = await list(truckId, bearer).expect(200);
+      expect(afterFirst.body[0]).toMatchObject({
+        id: menuId,
+        is_sold_out: true,
+      });
+
+      const second = await toggle(truckId, menuId, bearer);
+
+      expect(second.status).toBe(200);
+      expect(second.body).toEqual({
+        id: menuId,
+        name: takoyaki.name,
+        is_sold_out: false,
+        sold_out_date: null,
+      });
+      expect(menus.menus.get(menuId)?.soldOutDate).toBeNull();
+      const afterSecond = await list(truckId, bearer).expect(200);
+      expect(afterSecond.body[0]).toMatchObject({
+        id: menuId,
+        is_sold_out: false,
+      });
+    });
+
+    it('어제 품절인 메뉴는 품절 아님으로 보고 오늘 품절로 바꾼다', async () => {
+      const { bearer, truckId, menuId } = await ownerWithMenu();
+      menus.set(menuId, { soldOutDate: YESTERDAY });
+
+      const res = await toggle(truckId, menuId, bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        is_sold_out: true,
+        sold_out_date: TODAY,
+      });
+      expect(menus.menus.get(menuId)?.soldOutDate).toBe(TODAY);
+    });
+
+    it('본문을 보내도 무시하고 토글만 한다', async () => {
+      const { bearer, truckId, menuId } = await ownerWithMenu();
+
+      const res = await toggle(truckId, menuId, bearer).send({
+        name: '바뀐 이름',
+        price: 1,
+        is_sold_out: false,
+        sold_out_date: '2000-01-01',
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: menuId,
+        name: takoyaki.name,
+        is_sold_out: true,
+        sold_out_date: TODAY,
+      });
+      expect(menus.menus.get(menuId)).toMatchObject({
+        ...takoyaki,
+        soldOutDate: TODAY,
+      });
+    });
+
+    it('없는 메뉴면 404 NOT_FOUND', async () => {
+      const { bearer, truckId } = await owner();
+
+      const res = await toggle(truckId, 999, bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual(errorBody('NOT_FOUND'));
+    });
+
+    it('내 트럭 경로로 다른 트럭의 메뉴를 토글하려 하면 404, 메뉴는 그대로다', async () => {
+      const a = await owner('code-a', 'owner-a');
+      const b = await owner('code-b', 'owner-b');
+      const created = await add(a.truckId, takoyaki, a.bearer).expect(201);
+
+      const res = await toggle(b.truckId, created.body.id as number, b.bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual(errorBody('NOT_FOUND'));
+      expect(
+        menus.menus.get(created.body.id as number)?.soldOutDate,
+      ).toBeNull();
+    });
+
+    it('읽은 뒤 다른 요청이 먼저 품절 상태를 바꾸면 409 CONFLICT, 그 값을 덮어쓰지 않는다', async () => {
+      const { bearer, truckId, menuId } = await ownerWithMenu();
+      const read = menus.findInFoodTruck.bind(menus);
+      vi.spyOn(menus, 'findInFoodTruck').mockImplementationOnce(
+        async (foodTruckId, id) => {
+          const snapshot = await read(foodTruckId, id);
+          // 이 요청이 읽은 직후, 다른 요청이 먼저 품절로 바꾼다.
+          menus.set(id, { soldOutDate: TODAY });
+          return snapshot;
+        },
+      );
+
+      const res = await toggle(truckId, menuId, bearer);
+
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual(errorBody('CONFLICT'));
+      expect(res.body.error.message).toBe(
+        '메뉴 상태가 동시에 바뀌었습니다. 다시 시도해 주세요.',
+      );
+      expect(menus.menus.get(menuId)?.soldOutDate).toBe(TODAY);
+    });
+
+    it('읽은 뒤 메뉴가 지워지면 409 CONFLICT, 목록에도 없다', async () => {
+      const { bearer, truckId, menuId } = await ownerWithMenu();
+      const read = menus.findInFoodTruck.bind(menus);
+      vi.spyOn(menus, 'findInFoodTruck').mockImplementationOnce(
+        async (foodTruckId, id) => {
+          const snapshot = await read(foodTruckId, id);
+          // 이 요청이 읽은 직후, 다른 요청이 메뉴를 지운다.
+          menus.menus.delete(id);
+          return snapshot;
+        },
+      );
+
+      const res = await toggle(truckId, menuId, bearer);
+
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual(errorBody('CONFLICT'));
+      expect(menus.menus.has(menuId)).toBe(false);
+      const after = await list(truckId, bearer).expect(200);
+      expect(after.body).toEqual([]);
+    });
+
+    it.each(INVALID_IDS)(':menuId 가 %s 이면 400', async (menuId) => {
+      const { bearer, truckId } = await owner();
+
+      const res = await toggle(truckId, menuId, bearer);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(errorBody('BAD_REQUEST'));
+    });
+
+    it.each(INVALID_IDS)(':foodTruckId 가 %s 이면 400', async (truckId) => {
+      const { bearer } = await owner();
+
+      const res = await toggle(truckId, 1, bearer);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(errorBody('BAD_REQUEST'));
+    });
+
+    it('다른 사장님의 트럭이면 403 FORBIDDEN, 메뉴를 바꾸지 않는다', async () => {
+      const a = await owner('code-a', 'owner-a');
+      const b = await owner('code-b', 'owner-b');
+      const created = await add(a.truckId, takoyaki, a.bearer).expect(201);
+      const menuId = created.body.id as number;
+
+      const res = await toggle(a.truckId, menuId, b.bearer);
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(errorBody('FORBIDDEN'));
+      expect(JSON.stringify(res.body)).not.toContain(takoyaki.name);
+      expect(menus.menus.get(menuId)?.soldOutDate).toBeNull();
+    });
+
+    it('없는 트럭이면 404 NOT_FOUND', async () => {
+      const { bearer, truckId } = await owner();
+
+      const res = await toggle(truckId + 100, 1, bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual(errorBody('NOT_FOUND'));
+    });
+
+    it('Authorization 헤더가 없으면 401 UNAUTHORIZED', async () => {
+      const res = await toggle(1, 1);
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual(errorBody('UNAUTHORIZED'));
+    });
+
+    it.each<[string, 'findInFoodTruck' | 'toggleSoldOut']>([
+      ['메뉴 조회', 'findInFoodTruck'],
+      ['품절 갱신', 'toggleSoldOut'],
+    ])(
+      '%s 중 DB 오류면 500, 원문을 내보내지 않는다',
+      async (_label, method) => {
+        vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+        const { bearer, truckId, menuId } = await ownerWithMenu();
+        vi.spyOn(menus, method).mockRejectedValueOnce(
+          new Error('db down (secret detail)'),
+        );
+
+        const res = await toggle(truckId, menuId, bearer);
+
+        expect(res.status).toBe(500);
+        expect(res.body).toEqual(errorBody('INTERNAL_SERVER_ERROR'));
+        expect(JSON.stringify(res.body)).not.toContain('secret detail');
+        expect(menus.menus.get(menuId)?.soldOutDate).toBeNull();
+      },
+    );
+  });
+
   describe('소유자 확인 (목록·추가·수정·삭제 공통)', () => {
     it.each(INVALID_IDS)(
       ':foodTruckId 가 %s 이면 400 BAD_REQUEST',
@@ -810,5 +1041,54 @@ describe('Menus (e2e)', () => {
       'name',
       'price',
     ]);
+  });
+
+  it('Swagger 문서에 품절 토글 경로가 Bearer 인증과 명세의 응답 코드로 있다', async () => {
+    const res = await request(app.getHttpServer()).get('/api/docs-json');
+
+    expect(res.status).toBe(200);
+    const op =
+      res.body.paths[
+        '/api/v1/food-trucks/{foodTruckId}/menus/{menuId}/sold-out'
+      ]?.put;
+    expect(op).toBeDefined();
+    expect(op.security).toEqual([{ bearer: [] }]);
+    expect(op.tags).toEqual(['Menus']);
+    expect(op.requestBody).toBeUndefined();
+    expect(Object.keys(op.responses).sort()).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
+      '404',
+      '409',
+      '500',
+    ]);
+    const params = (
+      op.parameters as { name: string; in: string; schema: unknown }[]
+    ).filter((p) => p.in === 'path');
+    expect(params).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'foodTruckId',
+          schema: { type: 'integer', minimum: 1 },
+        }),
+        expect.objectContaining({
+          name: 'menuId',
+          schema: { type: 'integer', minimum: 1 },
+        }),
+      ]),
+    );
+    const schema = res.body.components.schemas.MenuSoldOutResponseDto;
+    expect(Object.keys(schema.properties).sort()).toEqual([
+      'id',
+      'is_sold_out',
+      'name',
+      'sold_out_date',
+    ]);
+    expect(schema.properties.sold_out_date).toMatchObject({
+      type: 'string',
+      nullable: true,
+    });
   });
 });

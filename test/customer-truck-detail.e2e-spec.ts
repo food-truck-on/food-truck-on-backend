@@ -12,6 +12,8 @@ import { CustomerRepository } from '../src/customer/customer.repository.js';
 import { FoodTrucksRepository } from '../src/food-trucks/food-trucks.repository.js';
 import { LocationsRepository } from '../src/locations/locations.repository.js';
 import { MenusRepository } from '../src/menus/menus.repository.js';
+import { NotificationsRepository } from '../src/notifications/notifications.repository.js';
+import { PUSH_SENDER } from '../src/notifications/push-sender.js';
 import type { StoreSession } from '../src/sessions/session.model.js';
 import { SessionsRepository } from '../src/sessions/sessions.repository.js';
 import { UsersRepository } from '../src/users/users.repository.js';
@@ -23,6 +25,10 @@ import { InMemoryCustomerRepository } from './support/customer-fakes.js';
 import { InMemoryFoodTrucksRepository } from './support/food-truck-fakes.js';
 import { InMemoryLocationsRepository } from './support/location-fakes.js';
 import { InMemoryMenusRepository } from './support/menu-fakes.js';
+import {
+  FakePushSender,
+  InMemoryNotificationsRepository,
+} from './support/notification-fakes.js';
 import { InMemorySessionsRepository } from './support/session-fakes.js';
 
 const DETAIL = '/api/v1/customer/food-trucks';
@@ -121,6 +127,11 @@ describe('Customer truck detail (e2e)', () => {
       .useValue(locations)
       .overrideProvider(CustomerRepository)
       .useValue(customer)
+      // 오픈하면 알림 발송이 시작된다. 실제 Supabase·푸시 서비스에 접속하지 않게 가짜로 바꾼다.
+      .overrideProvider(NotificationsRepository)
+      .useValue(new InMemoryNotificationsRepository(foodTrucks))
+      .overrideProvider(PUSH_SENDER)
+      .useValue(new FakePushSender())
       .overrideProvider(OAUTH_CLIENTS)
       .useValue(oauth)
       .compile();

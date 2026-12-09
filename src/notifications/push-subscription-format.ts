@@ -3,7 +3,7 @@ import { createECDH } from 'node:crypto';
 /**
  * 브라우저 PushSubscription 값 검사.
  *
- * 서버는 다음 단계(오픈 알림 발송)에서 `endpoint` 로 HTTP 요청을 보낸다. 손님이 아무 주소나 넣으면
+ * 서버는 오픈 알림을 보낼 때(OpenNotificationService) `endpoint` 로 HTTP 요청을 보낸다. 손님이 아무 주소나 넣으면
  * 서버가 내부망·임의 호스트로 요청하게 되므로(SSRF) 알려진 푸시 서비스 주소만 받는다.
  */
 

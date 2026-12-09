@@ -2,8 +2,11 @@ import { InternalServerErrorException, Logger } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MockInstance } from 'vitest';
 import {
+  NEARBY_TARGET_COLUMNS,
   NotificationsRepository,
+  OPEN_NOTIFICATION_MAX_TARGETS,
   redactSubscriptionValues,
+  TRUCK_TARGET_COLUMNS,
 } from './notifications.repository.js';
 
 interface Call {
@@ -25,6 +28,10 @@ function fakeClient(result: Result) {
     'delete',
     'single',
     'maybeSingle',
+    'gte',
+    'lte',
+    'order',
+    'limit',
   ]) {
     builder[method] = (...args: unknown[]) => {
       calls.push({ method, args });
@@ -49,6 +56,21 @@ const SUBSCRIPTION = {
 };
 
 const DB_ERROR = { code: 'XX000', message: 'boom' };
+
+const BOX = {
+  minLatitude: 37.1,
+  maxLatitude: 37.2,
+  longitude: { min: 127.1, max: 127.2 },
+};
+
+const PUSH_ROW = {
+  id: '7',
+  endpoint: ENDPOINT,
+  p256dh: SUBSCRIPTION.p256dh,
+  auth: SUBSCRIPTION.auth,
+};
+
+const PUSH_TARGET = { id: 7, ...SUBSCRIPTION };
 
 describe('NotificationsRepository', () => {
   let logError: MockInstance<Logger['error']>;
@@ -268,6 +290,178 @@ describe('NotificationsRepository', () => {
     });
   });
 
+  describe('findTruckOpenTargets', () => {
+    it('그 트럭 구독을 브라우저 구독 임베드와 함께 구독 id 순으로, 상한 + 1 개까지 읽는다', async () => {
+      const { client, calls } = fakeClient({ data: [], error: null });
+
+      await new NotificationsRepository(client).findTruckOpenTargets(3);
+
+      expect(calls).toEqual([
+        { method: 'from', args: ['truck_open_subscriptions'] },
+        { method: 'select', args: [TRUCK_TARGET_COLUMNS] },
+        { method: 'eq', args: ['food_truck_id', 3] },
+        {
+          method: 'order',
+          args: ['push_subscription_id', { ascending: true }],
+        },
+        { method: 'limit', args: [OPEN_NOTIFICATION_MAX_TARGETS + 1] },
+      ]);
+      expect(TRUCK_TARGET_COLUMNS).toContain(
+        'push_subscriptions(id, endpoint, p256dh, auth)',
+      );
+    });
+
+    it('임베드를 발송 대상으로 바꾸고, 배열이면 첫 항목을, 없으면 뺀다', async () => {
+      const { client } = fakeClient({
+        data: [
+          { push_subscription_id: 7, push_subscriptions: PUSH_ROW },
+          {
+            push_subscription_id: 8,
+            push_subscriptions: [{ ...PUSH_ROW, id: 8 }],
+          },
+          { push_subscription_id: 9, push_subscriptions: null },
+          { push_subscription_id: 10, push_subscriptions: [] },
+        ],
+        error: null,
+      });
+
+      await expect(
+        new NotificationsRepository(client).findTruckOpenTargets(3),
+      ).resolves.toEqual([PUSH_TARGET, { ...PUSH_TARGET, id: 8 }]);
+    });
+
+    it('상한을 넘으면 경고 로그를 남기고 자른다(endpoint 원문 없이)', async () => {
+      const logWarn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const rows = Array.from(
+        { length: OPEN_NOTIFICATION_MAX_TARGETS + 1 },
+        (_, i) => ({
+          push_subscription_id: i + 1,
+          push_subscriptions: { ...PUSH_ROW, id: i + 1 },
+        }),
+      );
+      const { client } = fakeClient({ data: rows, error: null });
+
+      const result = await new NotificationsRepository(
+        client,
+      ).findTruckOpenTargets(3);
+
+      expect(result).toHaveLength(OPEN_NOTIFICATION_MAX_TARGETS);
+      expect(logWarn).toHaveBeenCalledTimes(1);
+      expect(String(logWarn.mock.calls[0][0])).not.toContain(ENDPOINT);
+    });
+  });
+
+  describe('findNearbyOpenCandidates', () => {
+    it('구독 지점이 상자 안인 주변 구독을 구독 id 순으로, 상한 + 1 개까지 읽는다', async () => {
+      const { client, calls } = fakeClient({ data: [], error: null });
+
+      await new NotificationsRepository(client).findNearbyOpenCandidates(BOX);
+
+      expect(calls).toEqual([
+        { method: 'from', args: ['nearby_open_subscriptions'] },
+        { method: 'select', args: [NEARBY_TARGET_COLUMNS] },
+        { method: 'gte', args: ['latitude', 37.1] },
+        { method: 'lte', args: ['latitude', 37.2] },
+        { method: 'gte', args: ['longitude', 127.1] },
+        { method: 'lte', args: ['longitude', 127.2] },
+        {
+          method: 'order',
+          args: ['push_subscription_id', { ascending: true }],
+        },
+        { method: 'limit', args: [OPEN_NOTIFICATION_MAX_TARGETS + 1] },
+      ]);
+    });
+
+    it('상자에 경도 범위가 없으면 경도로 거르지 않는다', async () => {
+      const { client, calls } = fakeClient({ data: [], error: null });
+
+      await new NotificationsRepository(client).findNearbyOpenCandidates({
+        ...BOX,
+        longitude: null,
+      });
+
+      expect(
+        calls.filter((c) => c.method === 'gte' || c.method === 'lte'),
+      ).toEqual([
+        { method: 'gte', args: ['latitude', 37.1] },
+        { method: 'lte', args: ['latitude', 37.2] },
+      ]);
+    });
+
+    it('numeric 문자열 좌표·반경을 number 로 바꾸고 임베드가 없으면 뺀다', async () => {
+      const { client } = fakeClient({
+        data: [
+          {
+            push_subscription_id: 7,
+            latitude: '37.1234567',
+            longitude: '127.1234567',
+            radius_m: 1000,
+            push_subscriptions: PUSH_ROW,
+          },
+          {
+            push_subscription_id: 8,
+            latitude: 37.1,
+            longitude: 127.1,
+            radius_m: 500,
+            push_subscriptions: null,
+          },
+        ],
+        error: null,
+      });
+
+      await expect(
+        new NotificationsRepository(client).findNearbyOpenCandidates(BOX),
+      ).resolves.toEqual([
+        {
+          target: PUSH_TARGET,
+          latitude: 37.1234567,
+          longitude: 127.1234567,
+          radiusM: 1000,
+        },
+      ]);
+    });
+
+    it('상한을 넘으면 경고 로그를 남기고 자른다', async () => {
+      const logWarn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const rows = Array.from(
+        { length: OPEN_NOTIFICATION_MAX_TARGETS + 1 },
+        (_, i) => ({
+          push_subscription_id: i + 1,
+          latitude: 37.15,
+          longitude: 127.15,
+          radius_m: 1000,
+          push_subscriptions: { ...PUSH_ROW, id: i + 1 },
+        }),
+      );
+      const { client } = fakeClient({ data: rows, error: null });
+
+      const result = await new NotificationsRepository(
+        client,
+      ).findNearbyOpenCandidates(BOX);
+
+      expect(result).toHaveLength(OPEN_NOTIFICATION_MAX_TARGETS);
+      expect(logWarn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('deletePushSubscription', () => {
+    it('브라우저 구독을 id 로 지운다(트럭·주변 구독은 FK cascade)', async () => {
+      const { client, calls } = fakeClient({ data: null, error: null });
+
+      await new NotificationsRepository(client).deletePushSubscription(7);
+
+      expect(calls).toEqual([
+        { method: 'from', args: ['push_subscriptions'] },
+        { method: 'delete', args: [] },
+        { method: 'eq', args: ['id', 7] },
+      ]);
+    });
+  });
+
   describe('DB 오류', () => {
     const cases: [
       string,
@@ -296,6 +490,12 @@ describe('NotificationsRepository', () => {
           }),
       ],
       ['deleteNearbySubscription', (repo) => repo.deleteNearbySubscription(7)],
+      ['findTruckOpenTargets', (repo) => repo.findTruckOpenTargets(3)],
+      [
+        'findNearbyOpenCandidates',
+        (repo) => repo.findNearbyOpenCandidates(BOX),
+      ],
+      ['deletePushSubscription', (repo) => repo.deletePushSubscription(7)],
     ];
 
     it.each(cases)('%s 는 원문을 로그로만 남기고 500', async (name, call) => {

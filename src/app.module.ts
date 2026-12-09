@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module.js';
 import { validate } from './config/env.validation.js';
+import { CustomerModule } from './customer/customer.module.js';
 import { SupabaseModule } from './database/supabase.module.js';
 import { FoodTrucksModule } from './food-trucks/food-trucks.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -21,6 +22,7 @@ import { UsersApiModule } from './users/users-api.module.js';
     LocationsModule,
     MenusModule,
     SessionsModule,
+    CustomerModule,
   ],
 })
 export class AppModule {}

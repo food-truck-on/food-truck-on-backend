@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { todayKst } from '../common/time/kst.js';
+import { toHourMinute } from '../common/time/time-of-day.js';
 import type { EnvironmentVariables } from '../config/env.validation.js';
 import { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
 import { FoodTrucksRepository } from '../food-trucks/food-trucks.repository.js';
@@ -92,11 +93,6 @@ export interface ClosedSessionView {
 /** 로그용 오류 설명 */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** DB `time`(`HH:mm:ss`)을 `HH:mm` 으로 자른다. null 이면 null. */
-export function toHourMinute(value: string | null): string | null {
-  return value === null ? null : value.slice(0, 5);
 }
 
 /**

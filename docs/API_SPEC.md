@@ -331,6 +331,13 @@ POST /api/v1/food-trucks
 GET /api/v1/food-trucks/:foodTruckId/locations
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - 내 푸드트럭의 장소를 **등록 순**(`id` 오름차순)으로 돌려준다. 없으면 빈 배열 `[]`.
+> - `latitude`·`longitude`는 숫자다(DB 에 소수 7자리로 저장된 값).
+
 **Request Body** 없음
 
 **Response 200**
@@ -354,6 +361,16 @@ GET /api/v1/food-trucks/:foodTruckId/locations
 ]
 ```
 
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
 ---
 
 ### LOCATION-2. 자주 가는 장소 추가
@@ -361,6 +378,17 @@ GET /api/v1/food-trucks/:foodTruckId/locations
 ```
 POST /api/v1/food-trucks/:foodTruckId/locations
 ```
+
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - `name`: 문자열, **앞뒤 공백을 제거한 뒤 1~30자**. 같은 이름의 장소도 추가할 수 있다.
+> - `address`: 문자열, **앞뒤 공백을 제거한 뒤 1~100자**.
+> - `latitude`: 숫자 -90~90, `longitude`: 숫자 -180~180. 모두 필수이며 문자열(`"37.1"`)은 받지 않는다.
+> - 좌표는 소수 7자리로 저장되며(`numeric(10, 7)`), 응답은 **저장된 값**이다(예: `37.123456789` → `37.1234568`).
+> - 앞뒤 공백을 제거한 `name`·`address`를 저장하고 응답한다.
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다.
 
 **Request Body**
 
@@ -385,6 +413,16 @@ POST /api/v1/food-trucks/:foodTruckId/locations
 }
 ```
 
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아니거나, 본문 값이 없거나 형식·길이·범위를 벗어남 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
 ---
 
 ### LOCATION-3. 자주 가는 장소 삭제
@@ -393,9 +431,26 @@ POST /api/v1/food-trucks/:foodTruckId/locations
 DELETE /api/v1/food-trucks/:foodTruckId/locations/:locationId
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`·`:locationId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - 장소가 없거나 **그 트럭의 장소가 아니면** 404 `NOT_FOUND`.
+> - 이 장소를 쓰던 영업 세션은 `location_id`만 비워지고(`on delete set null`), 세션의 `location_label`·좌표는 남는다.
+
 **Request Body** 없음
 
-**Response 204** No Content
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`·`:locationId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없거나, 그 트럭의 장소가 아니거나 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 

@@ -105,6 +105,19 @@ export class FoodTrucksRepository {
     @Inject(SUPABASE_CLIENT) private readonly client: SupabaseClient,
   ) {}
 
+  /** id 로 트럭을 찾는다. 없으면 null. 소유자 확인(FoodTruckOwnershipService)에 쓴다. */
+  async findById(id: number): Promise<FoodTruck | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findById', error);
+    }
+    return data ? toFoodTruck(data as FoodTruckRow) : null;
+  }
+
   async findByOwnerId(ownerId: number): Promise<FoodTruck | null> {
     const { data, error } = await this.client
       .from(TABLE)

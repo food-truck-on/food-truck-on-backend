@@ -33,6 +33,10 @@ export class InMemoryFoodTrucksRepository {
     return Promise.resolve(this.sessions.get(`${foodTruckId}:${date}`) ?? null);
   }
 
+  findById(id: number): Promise<FoodTruck | null> {
+    return Promise.resolve(this.foodTrucks.get(id) ?? null);
+  }
+
   findByOwnerId(ownerId: number): Promise<FoodTruck | null> {
     for (const foodTruck of this.foodTrucks.values()) {
       if (foodTruck.ownerId === ownerId) {

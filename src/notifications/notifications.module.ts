@@ -4,6 +4,8 @@ import { NotificationsRepository } from './notifications.repository.js';
 import { NotificationsService } from './notifications.service.js';
 import { OpenNotificationService } from './open-notification.service.js';
 import { PUSH_SENDER, webPushSender } from './push-sender.js';
+import { SubscriptionRetentionRepository } from './subscription-retention.repository.js';
+import { SubscriptionRetentionService } from './subscription-retention.service.js';
 
 /**
  * 웹 푸시 오픈 알림 구독(`/customer/...subscribe`, `/customer/notifications/*`)과 오픈 알림 발송.
@@ -12,6 +14,8 @@ import { PUSH_SENDER, webPushSender } from './push-sender.js';
  * 트럭 존재 확인은 NotificationsRepository 가 직접 읽는다(다른 모듈을 import 하지 않는다).
  * 오픈 알림 발송(OpenNotificationService)을 SessionsModule 이 쓰도록 export 한다(이 모듈은 SessionsModule 을 import 하지 않아 순환이 없다).
  * 발송기(`PUSH_SENDER`)는 기본이 web-push 이고, 테스트에서 가짜로 바꾼다.
+ * 오래된 구독 정리(SubscriptionRetentionService)는 main.ts 가 서버를 띄운 뒤 `start()` 로 시작한다
+ * (모듈만 띄우는 e2e 에서는 돌지 않는다).
  */
 @Module({
   controllers: [NotificationsController],
@@ -19,6 +23,8 @@ import { PUSH_SENDER, webPushSender } from './push-sender.js';
     NotificationsService,
     NotificationsRepository,
     OpenNotificationService,
+    SubscriptionRetentionRepository,
+    SubscriptionRetentionService,
     { provide: PUSH_SENDER, useValue: webPushSender },
   ],
   exports: [OpenNotificationService],

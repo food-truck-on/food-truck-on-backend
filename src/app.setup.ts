@@ -18,7 +18,7 @@ export interface SetupAppOptions {
    */
   corsOrigins?: string[];
   /**
-   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)를 열지 여부(`SWAGGER_ENABLED`). 기본 false(닫힘).
+   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)·YAML 문서(`/api/docs-yaml`)를 열지 여부(`SWAGGER_ENABLED`). 기본 false(닫힘).
    * main.ts 는 환경 변수 값을, Swagger 문서를 확인하는 e2e 는 true 를 넘긴다.
    * 꺼져 있어도 컨트롤러·DTO 의 Swagger 데코레이터는 그대로 두고 문서만 만들지 않는다.
    */
@@ -90,7 +90,7 @@ export function setupApp(
   }
 }
 
-/** Swagger UI 를 `SWAGGER_PATH` 에, JSON 문서를 `${SWAGGER_PATH}-json` 에 연다. */
+/** Swagger UI 를 `SWAGGER_PATH` 에, JSON 문서를 `${SWAGGER_PATH}-json` 에, YAML 문서를 `${SWAGGER_PATH}-yaml` 에 연다. */
 function setupSwagger(app: INestApplication): void {
   const swaggerConfig = new DocumentBuilder()
     .setTitle('푸드트럭-온 API')

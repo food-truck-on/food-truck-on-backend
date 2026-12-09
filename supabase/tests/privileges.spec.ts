@@ -14,6 +14,8 @@ import {
 const RPC_CALLS = [
   ['open_store_session', 'select * from open_store_session($1, now())'],
   ['import_yesterday_menus', 'select * from import_yesterday_menus($1)'],
+  // 인자는 보관 일수로 쓰인다(세션 id 를 그대로 넘겨도 1 이상이라 유효하다).
+  ['purge_stale_subscriptions', 'select * from purge_stale_subscriptions($1)'],
 ] as const;
 
 // 파일 안의 모든 테스트가 DB 하나를 쓰고 테스트마다 비운다(PGlite 초기화를 한 번만).
@@ -65,28 +67,31 @@ describe('RPC 실행 권한', () => {
       role: string;
       open: boolean;
       import: boolean;
+      purge: boolean;
     }>(
       db(),
       `select r.role,
               has_function_privilege(r.role, 'public.open_store_session(bigint, timestamptz)', 'execute') as open,
-              has_function_privilege(r.role, 'public.import_yesterday_menus(bigint)', 'execute') as import
+              has_function_privilege(r.role, 'public.import_yesterday_menus(bigint)', 'execute') as import,
+              has_function_privilege(r.role, 'public.purge_stale_subscriptions(integer)', 'execute') as purge
          from (values ('anon'), ('authenticated'), ('service_role')) as r(role)
         order by r.role`,
     );
     expect(privileges).toEqual([
-      { role: 'anon', open: false, import: false },
-      { role: 'authenticated', open: false, import: false },
-      { role: 'service_role', open: true, import: true },
+      { role: 'anon', open: false, import: false, purge: false },
+      { role: 'authenticated', open: false, import: false, purge: false },
+      { role: 'service_role', open: true, import: true, purge: true },
     ]);
 
     // 'public' 은 PUBLIC 가상 역할(모든 역할에 주는 기본 권한)이다.
     expect(
-      await one<{ open: boolean; import: boolean }>(
+      await one<{ open: boolean; import: boolean; purge: boolean }>(
         db(),
         `select has_function_privilege('public', 'public.open_store_session(bigint, timestamptz)', 'execute') as open,
-                has_function_privilege('public', 'public.import_yesterday_menus(bigint)', 'execute') as import`,
+                has_function_privilege('public', 'public.import_yesterday_menus(bigint)', 'execute') as import,
+                has_function_privilege('public', 'public.purge_stale_subscriptions(integer)', 'execute') as purge`,
       ),
-    ).toEqual({ open: false, import: false });
+    ).toEqual({ open: false, import: false, purge: false });
   });
 });
 

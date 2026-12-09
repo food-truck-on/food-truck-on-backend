@@ -148,14 +148,15 @@ describe('마이그레이션 재적용', () => {
         db(),
         `select r.role,
                 has_function_privilege(r.role, 'public.open_store_session(bigint, timestamptz)', 'execute') as open,
-                has_function_privilege(r.role, 'public.import_yesterday_menus(bigint)', 'execute') as import
+                has_function_privilege(r.role, 'public.import_yesterday_menus(bigint)', 'execute') as import,
+                has_function_privilege(r.role, 'public.purge_stale_subscriptions(integer)', 'execute') as purge
            from (values ('anon'), ('authenticated'), ('service_role')) as r(role)
           order by r.role`,
       ),
     ).toEqual([
-      { role: 'anon', open: false, import: false },
-      { role: 'authenticated', open: false, import: false },
-      { role: 'service_role', open: true, import: true },
+      { role: 'anon', open: false, import: false, purge: false },
+      { role: 'authenticated', open: false, import: false, purge: false },
+      { role: 'service_role', open: true, import: true, purge: true },
     ]);
   });
 });

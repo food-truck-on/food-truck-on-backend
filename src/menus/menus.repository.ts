@@ -1,0 +1,141 @@
+import {
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
+import type { CreateMenuInput, Menu, MenuPatch } from './menu.model.js';
+
+const TABLE = 'menus';
+
+/** `menus` 테이블 행 (snake_case). `sold_out_date` 는 date 라 `YYYY-MM-DD` 문자열로 온다. */
+export interface MenuRow {
+  id: number;
+  food_truck_id: number;
+  name: string;
+  price: number;
+  sold_out_date: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SupabaseErrorLike {
+  message: string;
+  code?: string;
+}
+
+export function toMenu(row: MenuRow): Menu {
+  return {
+    id: Number(row.id),
+    foodTruckId: Number(row.food_truck_id),
+    name: row.name,
+    price: Number(row.price),
+    soldOutDate: row.sold_out_date ?? null,
+    isActive: row.is_active,
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
+
+/** `menus` 테이블만 다룬다. Supabase 오류 원문은 로그로만 남기고 500 으로 바꾼다. */
+@Injectable()
+export class MenusRepository {
+  private readonly logger = new Logger(MenusRepository.name);
+
+  constructor(
+    @Inject(SUPABASE_CLIENT) private readonly client: SupabaseClient,
+  ) {}
+
+  /** 트럭의 메뉴 목록(비활성 포함). 등록 순(id 오름차순). 없으면 빈 배열. */
+  async findByFoodTruck(foodTruckId: number): Promise<Menu[]> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('food_truck_id', foodTruckId)
+      .order('id', { ascending: true });
+    if (error) {
+      throw this.fail('findByFoodTruck', error);
+    }
+    return ((data ?? []) as MenuRow[]).map(toMenu);
+  }
+
+  /** 새 메뉴는 품절 아님(`sold_out_date` null)·판매 중(`is_active` 기본값 true)으로 만든다. */
+  async create(input: CreateMenuInput): Promise<Menu> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .insert({
+        food_truck_id: input.foodTruckId,
+        name: input.name,
+        price: input.price,
+      })
+      .select('*')
+      .single();
+    if (error) {
+      throw this.fail('create', error);
+    }
+    return toMenu(data as MenuRow);
+  }
+
+  /**
+   * 트럭의 메뉴 하나를 고친다. 고친 메뉴를 돌려주고, 없으면(없는 id 이거나 다른 트럭의 메뉴) null.
+   * `patch.isActive` 가 undefined 면 `is_active` 는 바꾸지 않는다.
+   */
+  async updateInFoodTruck(
+    foodTruckId: number,
+    menuId: number,
+    patch: MenuPatch,
+  ): Promise<Menu | null> {
+    const values: Record<string, unknown> = {
+      name: patch.name,
+      price: patch.price,
+      sold_out_date: patch.soldOutDate,
+    };
+    if (patch.isActive !== undefined) {
+      values.is_active = patch.isActive;
+    }
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update(values)
+      .eq('id', menuId)
+      .eq('food_truck_id', foodTruckId)
+      .select('*');
+    if (error) {
+      throw this.fail('updateInFoodTruck', error);
+    }
+    const [row] = (data ?? []) as MenuRow[];
+    return row ? toMenu(row) : null;
+  }
+
+  /**
+   * 트럭의 메뉴 하나를 지운다. 지운 행이 있으면 true, 없으면(없는 id 이거나 다른 트럭의 메뉴) false.
+   * 지난 영업 세션의 메뉴 스냅샷(`session_menus`)은 FK(on delete set null)로 menu_id 만 null 이 되고 이름·가격은 남는다.
+   */
+  async deleteInFoodTruck(
+    foodTruckId: number,
+    menuId: number,
+  ): Promise<boolean> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .delete()
+      .eq('id', menuId)
+      .eq('food_truck_id', foodTruckId)
+      .select('id');
+    if (error) {
+      throw this.fail('deleteInFoodTruck', error);
+    }
+    return (data ?? []).length > 0;
+  }
+
+  private fail(
+    operation: string,
+    error: SupabaseErrorLike,
+  ): InternalServerErrorException {
+    this.logger.error(
+      `${TABLE}.${operation} 실패: code=${error.code ?? '-'} message=${error.message}`,
+    );
+    return new InternalServerErrorException();
+  }
+}

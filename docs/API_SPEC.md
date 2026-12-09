@@ -492,6 +492,13 @@ PUT /api/v1/sessions/:sessionId/location
 GET /api/v1/food-trucks/:foodTruckId/menus
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4 공통 소유자 확인).
+> - 내 푸드트럭의 메뉴를 **판매 중지(`is_active: false`)한 메뉴까지** **등록 순**(`id` 오름차순)으로 돌려준다. 없으면 빈 배열 `[]`.
+> - `is_sold_out`은 저장하지 않고 계산한다: 품절로 바꾼 날(`sold_out_date`)이 **오늘(KST, Asia/Seoul)** 이면 `true`, 아니면 `false`. 날이 바뀌면(KST 00:00) 품절이 저절로 풀린다.
+
 **Request Body** 없음
 
 **Response 200**
@@ -515,6 +522,16 @@ GET /api/v1/food-trucks/:foodTruckId/menus
 ]
 ```
 
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
 ---
 
 ### MENU-2. 메뉴 추가
@@ -522,6 +539,16 @@ GET /api/v1/food-trucks/:foodTruckId/menus
 ```
 POST /api/v1/food-trucks/:foodTruckId/menus
 ```
+
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4 공통 소유자 확인).
+> - `name`: 문자열, **앞뒤 공백을 제거한 뒤 1~30자**. 같은 이름의 메뉴도 추가할 수 있다.
+> - `price`: **0~10,000,000 정수**(원). 문자열(`"5000"`)·소수(`1.5`)·음수는 400.
+> - 새 메뉴는 `is_sold_out: false`, `is_active: true`다.
+> - 앞뒤 공백을 제거한 `name`을 저장하고 응답한다.
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다.
 
 **Request Body**
 
@@ -544,6 +571,16 @@ POST /api/v1/food-trucks/:foodTruckId/menus
 }
 ```
 
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아니거나, 본문 값이 없거나 형식·길이·범위를 벗어남 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
 ---
 
 ### MENU-3. 메뉴 수정
@@ -552,13 +589,25 @@ POST /api/v1/food-trucks/:foodTruckId/menus
 PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`·`:menuId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4 공통 소유자 확인).
+> - 메뉴가 없거나 **그 트럭의 메뉴가 아니면** 404 `NOT_FOUND`.
+> - `name`·`price`: 필수, 규칙은 MENU-2와 같다.
+> - `is_sold_out`: 필수 boolean. `true`면 `sold_out_date = 오늘(KST)`, `false`면 `sold_out_date = null`로 저장한다.
+> - `is_active`: **선택** boolean(판매 중지는 `false`). 보내지 않으면 기존 값을 그대로 둔다. `null`·문자열은 400.
+> - 응답은 수정된 메뉴이며 `is_sold_out`은 MENU-1과 같은 방법으로 계산한다.
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다.
+
 **Request Body**
 
 ```json
 {
   "name": "타코야끼 8알",
   "price": 5500,
-  "is_sold_out": true
+  "is_sold_out": true,
+  "is_active": true
 }
 ```
 
@@ -574,6 +623,16 @@ PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId
 }
 ```
 
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`·`:menuId`가 양의 정수가 아니거나, 본문 값이 없거나 형식·길이·범위를 벗어남 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없거나, 그 트럭의 메뉴가 아니거나 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
 ---
 
 ### MENU-4. 메뉴 삭제
@@ -582,9 +641,26 @@ PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId
 DELETE /api/v1/food-trucks/:foodTruckId/menus/:menuId
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:foodTruckId`·`:menuId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4 공통 소유자 확인).
+> - 메뉴가 없거나 **그 트럭의 메뉴가 아니면** 404 `NOT_FOUND`.
+> - 메뉴를 실제로 지운다(판매만 멈추려면 MENU-3에서 `is_active: false`). 지난 영업 세션의 메뉴 스냅샷(`session_menus`)은 `menu_id`만 비워지고(`on delete set null`) 이름·가격은 남는다.
+
 **Request Body** 없음
 
-**Response 204** No Content
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`·`:menuId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없거나, 그 트럭의 메뉴가 아니거나 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 

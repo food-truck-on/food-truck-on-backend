@@ -6,6 +6,7 @@ import { SupabaseModule } from './database/supabase.module.js';
 import { FoodTrucksModule } from './food-trucks/food-trucks.module.js';
 import { HealthModule } from './health/health.module.js';
 import { LocationsModule } from './locations/locations.module.js';
+import { MenusModule } from './menus/menus.module.js';
 import { UsersApiModule } from './users/users-api.module.js';
 
 @Module({
@@ -17,6 +18,7 @@ import { UsersApiModule } from './users/users-api.module.js';
     UsersApiModule,
     FoodTrucksModule,
     LocationsModule,
+    MenusModule,
   ],
 })
 export class AppModule {}

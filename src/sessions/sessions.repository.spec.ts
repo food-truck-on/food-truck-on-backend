@@ -1,0 +1,318 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  SessionAlreadyExistsError,
+  SessionsRepository,
+  type SessionMenuRow,
+  type StoreSessionRow,
+} from './sessions.repository.js';
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+/** supabase-js 쿼리 빌더를 흉내 낸다. 호출을 기록하고, await 하면 정해 둔 결과를 돌려준다. */
+function fakeClient(result: { data: unknown; error: unknown }) {
+  const calls: Call[] = [];
+  const builder = Promise.resolve(result) as Promise<unknown> &
+    Record<string, unknown>;
+  for (const method of [
+    'select',
+    'insert',
+    'eq',
+    'order',
+    'maybeSingle',
+    'single',
+  ]) {
+    builder[method] = (...args: unknown[]) => {
+      calls.push({ method, args });
+      return builder;
+    };
+  }
+  const client = {
+    from: (table: string) => {
+      calls.push({ method: 'from', args: [table] });
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+  return { client, calls };
+}
+
+const row: StoreSessionRow = {
+  id: 10,
+  food_truck_id: 3,
+  session_date: '2026-12-09',
+  status: 'preparing',
+  location_id: null,
+  location_label: null,
+  latitude: null,
+  longitude: null,
+  open_time: null,
+  close_time: null,
+  opened_at: null,
+  closed_at: null,
+  created_at: '2026-12-09T00:00:00.000Z',
+  updated_at: '2026-12-09T00:00:00.000Z',
+};
+
+const menuRow: SessionMenuRow = {
+  id: 21,
+  session_id: 10,
+  menu_id: 1,
+  name: '타코야끼 8알',
+  price: 5000,
+  created_at: '2026-12-09T01:00:00.000Z',
+};
+
+const input = { foodTruckId: 3, sessionDate: '2026-12-09' };
+
+describe('SessionsRepository', () => {
+  let logError: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    logError = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('findById 는 id 로 조회해 camelCase 도메인 모델로 바꾼다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    const session = await new SessionsRepository(client).findById(10);
+
+    expect(session).toEqual({
+      id: 10,
+      foodTruckId: 3,
+      sessionDate: '2026-12-09',
+      status: 'preparing',
+      locationId: null,
+      locationLabel: null,
+      latitude: null,
+      longitude: null,
+      openTime: null,
+      closeTime: null,
+      openedAt: null,
+      closedAt: null,
+      createdAt: new Date('2026-12-09T00:00:00.000Z'),
+      updatedAt: new Date('2026-12-09T00:00:00.000Z'),
+    });
+    expect(calls).toContainEqual({ method: 'from', args: ['store_sessions'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 10] });
+    expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
+  });
+
+  it('위치·시간·오픈 값이 있으면 숫자·Date 로 바꾼다(numeric 문자열 포함)', async () => {
+    const { client } = fakeClient({
+      data: {
+        ...row,
+        status: 'open',
+        location_id: '4',
+        location_label: '행복아파트 정문 앞',
+        latitude: '37.5665000',
+        longitude: 126.978,
+        open_time: '11:00:00',
+        close_time: '20:00:00',
+        opened_at: '2026-12-09T02:00:00.000Z',
+      },
+      error: null,
+    });
+
+    const session = await new SessionsRepository(client).findById(10);
+
+    expect(session).toMatchObject({
+      status: 'open',
+      locationId: 4,
+      locationLabel: '행복아파트 정문 앞',
+      latitude: 37.5665,
+      longitude: 126.978,
+      openTime: '11:00:00',
+      closeTime: '20:00:00',
+      openedAt: new Date('2026-12-09T02:00:00.000Z'),
+      closedAt: null,
+    });
+  });
+
+  it.each<[string, (repo: SessionsRepository) => Promise<unknown>]>([
+    ['findById', (repo) => repo.findById(10)],
+    [
+      'findByFoodTruckAndDate',
+      (repo) => repo.findByFoodTruckAndDate(3, '2026-12-09'),
+    ],
+  ])('%s 는 행이 없으면 null', async (_name, run) => {
+    const { client } = fakeClient({ data: null, error: null });
+
+    await expect(run(new SessionsRepository(client))).resolves.toBeNull();
+  });
+
+  it('findByFoodTruckAndDate 는 트럭·날짜로 하나를 조회한다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    const session = await new SessionsRepository(client).findByFoodTruckAndDate(
+      3,
+      '2026-12-09',
+    );
+
+    expect(session?.id).toBe(10);
+    expect(calls).toContainEqual({ method: 'from', args: ['store_sessions'] });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls).toContainEqual({
+      method: 'eq',
+      args: ['session_date', '2026-12-09'],
+    });
+    expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
+  });
+
+  it('create 는 preparing 상태로 snake_case 로 넣고 만든 행을 돌려준다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    const session = await new SessionsRepository(client).create(input);
+
+    expect(session.id).toBe(10);
+    expect(session.status).toBe('preparing');
+    expect(calls).toContainEqual({ method: 'from', args: ['store_sessions'] });
+    expect(calls).toContainEqual({
+      method: 'insert',
+      args: [
+        { food_truck_id: 3, session_date: '2026-12-09', status: 'preparing' },
+      ],
+    });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+    expect(calls.some((c) => c.method === 'single')).toBe(true);
+  });
+
+  it('create 는 (트럭, 날짜) 제약 위반(23505)이면 원문 없이 SessionAlreadyExistsError', async () => {
+    const { client } = fakeClient({
+      data: null,
+      error: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "store_sessions_food_truck_id_session_date_key"',
+        details:
+          'Key (food_truck_id, session_date)=(3, 2026-12-09) already exists.',
+      },
+    });
+
+    const error = await new SessionsRepository(client)
+      .create(input)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(SessionAlreadyExistsError);
+    expect((error as Error).message).not.toContain('store_sessions_');
+    expect((error as Error).message).not.toContain('already exists');
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it('create 는 message 에 제약 이름이 없어도 details 에 있으면 구분한다', async () => {
+    const { client } = fakeClient({
+      data: null,
+      error: {
+        code: '23505',
+        message: 'duplicate key value violates unique constraint',
+        details: 'constraint "store_sessions_food_truck_id_session_date_key"',
+      },
+    });
+
+    await expect(
+      new SessionsRepository(client).create(input),
+    ).rejects.toBeInstanceOf(SessionAlreadyExistsError);
+  });
+
+  it('create 는 알 수 없는 제약의 23505 면 원문 없이 500', async () => {
+    const { client } = fakeClient({
+      data: null,
+      error: {
+        code: '23505',
+        message: 'duplicate key on other_key (secret detail)',
+      },
+    });
+
+    const error = await new SessionsRepository(client)
+      .create(input)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+  });
+
+  it('listSessionMenus 는 세션의 스냅샷을 id 오름차순으로 조회해 도메인 모델로 바꾼다', async () => {
+    const { client, calls } = fakeClient({
+      data: [menuRow, { ...menuRow, id: 22, menu_id: null, name: '지운 메뉴' }],
+      error: null,
+    });
+
+    const menus = await new SessionsRepository(client).listSessionMenus(10);
+
+    expect(menus).toEqual([
+      {
+        id: 21,
+        sessionId: 10,
+        menuId: 1,
+        name: '타코야끼 8알',
+        price: 5000,
+        createdAt: new Date('2026-12-09T01:00:00.000Z'),
+      },
+      expect.objectContaining({ id: 22, menuId: null, name: '지운 메뉴' }),
+    ]);
+    expect(calls).toContainEqual({ method: 'from', args: ['session_menus'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['session_id', 10] });
+    expect(calls).toContainEqual({
+      method: 'order',
+      args: ['id', { ascending: true }],
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('listSessionMenus 는 결과가 %s 이면 빈 배열', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new SessionsRepository(client).listSessionMenus(10),
+    ).resolves.toEqual([]);
+  });
+
+  it.each<[string, string, (repo: SessionsRepository) => Promise<unknown>]>([
+    ['findById', 'store_sessions', (repo) => repo.findById(10)],
+    [
+      'findByFoodTruckAndDate',
+      'store_sessions',
+      (repo) => repo.findByFoodTruckAndDate(3, '2026-12-09'),
+    ],
+    ['create', 'store_sessions', (repo) => repo.create(input)],
+    ['listSessionMenus', 'session_menus', (repo) => repo.listSessionMenus(10)],
+  ])(
+    '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
+    async (name, table, run) => {
+      const secret = 'relation does not exist (secret detail)';
+      const { client } = fakeClient({
+        data: null,
+        error: { message: secret, code: '42P01' },
+      });
+
+      const error = await run(new SessionsRepository(client)).catch(
+        (e: unknown) => e,
+      );
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect((error as Error).message).not.toContain('secret detail');
+      expect(
+        JSON.stringify((error as InternalServerErrorException).getResponse()),
+      ).not.toContain('secret detail');
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringMatching(
+          new RegExp(`^${table}\\.${name} 실패: code=42P01`),
+        ),
+      );
+    },
+  );
+});

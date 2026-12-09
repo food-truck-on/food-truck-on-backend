@@ -240,7 +240,7 @@ GET /api/v1/food-trucks/me
 > - "오늘"은 **KST(Asia/Seoul) 날짜**다. 서버 시간대와 관계없이 KST 자정(UTC 15:00)에 날짜가 바뀐다.
 > - 오늘 날짜의 영업 세션이 없으면 `today_session`은 `null`이다(어제 세션은 보지 않는다).
 > - `today_session.location_label`은 오늘 영업 위치 이름이며, 아직 위치를 정하지 않았으면 `null`이다.
-> - `today_session.menu_count`는 오늘 세션에 담긴 **세션 메뉴 스냅샷**(`session_menus`) 개수다. 없으면 0.
+> - `today_session.menu_count`는 `STORE-SESSION-1`의 `menu_count`와 같은 규칙이다: 세션이 `preparing`이면 트럭의 **판매 중(`is_active: true`) 메뉴** 개수, `open`·`closed`면 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`) 개수. 없으면 0.
 > - `share_url`은 `FOOD-TRUCK-2`와 같은 규칙으로 만든다: 프론트 origin(`OAUTH_REDIRECT_URI`의 origin) + `/t/{share_slug}`.
 
 **Request Body** 없음
@@ -747,7 +747,20 @@ PUT /api/v1/food-trucks/:foodTruckId/menus/:menuId/sold-out
 GET /api/v1/food-trucks/:foodTruckId/sessions/today
 ```
 
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
 > 오늘 세션이 있으면 조회하고, 없으면 생성해서 반환한다.
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(MENU-1~4와 같은 소유자 확인). 이때 세션을 만들지 않는다.
+> - "오늘"은 **KST(Asia/Seoul) 날짜**다. 서버 시간대와 관계없이 KST 자정(UTC 15:00)에 날짜가 바뀐다. 날짜가 바뀌면 새 세션을 만들고, 지난 세션은 그대로 남는다.
+> - 트럭마다 하루에 세션은 하나다(`(food_truck_id, session_date)` unique). 오늘 세션이 없으면 `status: "preparing"`, 위치 없음(`location_label: null`)으로 만든다. 같은 날 다시 부르면 같은 세션(같은 `id`)을 돌려준다.
+> - 동시에 여러 번 불러 생성이 겹치면(unique 위반) 먼저 만들어진 세션을 다시 조회해 돌려준다. 모두 같은 `id`를 받는다.
+> - `menus` 규칙 (모두 `id` 오름차순):
+>   - `preparing`: 트럭의 **판매 중(`is_active: true`) 메뉴**. `id`는 메뉴 id(`MENU-1`의 `id`). 판매를 멈춘 메뉴는 빠지고, 품절 여부와는 관계없다.
+>   - `open`·`closed`: 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`). `id`는 세션 메뉴 id다. 원본 메뉴를 고치거나 지워도 그날 저장한 이름이 남는다.
+> - `menu_count`는 `menus`의 개수다. `FOOD-TRUCK-1`의 `today_session.menu_count`도 같은 규칙이다.
+> - `date`는 세션 날짜(KST, `YYYY-MM-DD`)다.
 
 **Request Body** 없음
 
@@ -761,10 +774,31 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
   "location_label": "행복아파트 정문 앞",
   "menu_count": 3,
   "menus": [
-    { "id": 1, "name": "타코야끼 8알 외 2개" }
+    { "id": 1, "name": "타코야끼 8알" },
+    { "id": 2, "name": "타코야끼 12알" },
+    { "id": 3, "name": "치즈 타코야끼" }
   ]
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 영업 세션 id |
+| `date` | string | 세션 날짜(KST, `YYYY-MM-DD`) |
+| `status` | string | `preparing` \| `open` \| `closed`. 새로 만든 세션은 `preparing` |
+| `location_label` | string \| null | 영업 위치 이름. 아직 정하지 않았으면 `null` |
+| `menu_count` | integer | `menus`의 개수 |
+| `menus` | array | `{ id, name }` 목록. `preparing`이면 판매 중 메뉴(메뉴 id), `open`·`closed`면 세션 메뉴 스냅샷(세션 메뉴 id). `id` 오름차순 |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -973,6 +1007,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | LOCATION-1, LOCATION-2 | 일부 예시의 `longitude`가 `37.x`             | `127.x`                | 같은 API 응답 예시는 `127.x`이고, 국내 경도 범위가 맞음 |
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
+| STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |

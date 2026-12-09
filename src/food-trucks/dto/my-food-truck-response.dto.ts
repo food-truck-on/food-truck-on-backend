@@ -26,7 +26,8 @@ export class TodaySessionDto {
 
   @ApiProperty({
     example: 3,
-    description: '오늘 세션에 담긴 메뉴(세션 메뉴 스냅샷) 개수',
+    description:
+      '오늘 세션의 메뉴 수. preparing 이면 판매 중(is_active) 메뉴 수, open·closed 면 세션 메뉴 스냅샷 수',
   })
   menu_count: number;
 }

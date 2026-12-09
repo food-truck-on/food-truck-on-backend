@@ -14,6 +14,8 @@ import { LocationsRepository } from '../src/locations/locations.repository.js';
 import { MenusRepository } from '../src/menus/menus.repository.js';
 import { NotificationsRepository } from '../src/notifications/notifications.repository.js';
 import { OpenNotificationService } from '../src/notifications/open-notification.service.js';
+import { PushDeliveriesRepository } from '../src/notifications/push-deliveries.repository.js';
+import { PushDeliveryWorker } from '../src/notifications/push-delivery.worker.js';
 import { PUSH_SENDER } from '../src/notifications/push-sender.js';
 import { SessionsRepository } from '../src/sessions/sessions.repository.js';
 import { UsersRepository } from '../src/users/users.repository.js';
@@ -27,6 +29,7 @@ import { InMemoryMenusRepository } from './support/menu-fakes.js';
 import {
   FakePushSender,
   InMemoryNotificationsRepository,
+  InMemoryPushDeliveriesRepository,
 } from './support/notification-fakes.js';
 import { fakePushSubscription } from './support/push-subscription-fixtures.js';
 import { InMemorySessionsRepository } from './support/session-fakes.js';
@@ -56,6 +59,7 @@ describe('Notification send on open (e2e)', () => {
   let sessions: InMemorySessionsRepository;
   let locations: InMemoryLocationsRepository;
   let notifications: InMemoryNotificationsRepository;
+  let deliveries: InMemoryPushDeliveriesRepository;
   const sender = new FakePushSender();
   let notifyOpened: MockInstance<OpenNotificationService['notifyOpened']>;
   const oauth = {
@@ -146,10 +150,26 @@ describe('Notification send on open (e2e)', () => {
     return subscription;
   }
 
-  /** 기다리지 않고 시작한 오픈 알림이 모두 끝날 때까지 기다린다. */
+  /** 기다리지 않고 시작한 오픈 알림 발송 예약(큐에 넣기)이 모두 끝날 때까지 기다린다. */
   async function settleNotifications() {
     await Promise.all(notifyOpened.mock.results.map((result) => result.value));
   }
+
+  /** 발송 작업자를 한 번 돌린다(서버에서는 main.ts 가 start() 해 2초마다 돈다). */
+  async function runWorker() {
+    await app.get(PushDeliveryWorker).runOnce();
+  }
+
+  /** 큐에 있는 발송의 endpoint(정렬) */
+  const queuedEndpoints = () =>
+    deliveries
+      .list()
+      .map(
+        (row) =>
+          notifications.pushSubscriptions.get(row.pushSubscriptionId)
+            ?.endpoint ?? '',
+      )
+      .sort();
 
   const sentEndpoints = () =>
     sender.sent.map((push) => push.subscription.endpoint).sort();
@@ -161,6 +181,7 @@ describe('Notification send on open (e2e)', () => {
     sessions = new InMemorySessionsRepository();
     locations = new InMemoryLocationsRepository();
     notifications = new InMemoryNotificationsRepository(foodTrucks);
+    deliveries = new InMemoryPushDeliveriesRepository(notifications);
     foodTrucks.linkMenus(menus);
     foodTrucks.linkSessions(sessions);
     sessions.linkLocations(locations);
@@ -180,6 +201,8 @@ describe('Notification send on open (e2e)', () => {
       .useValue(locations)
       .overrideProvider(NotificationsRepository)
       .useValue(notifications)
+      .overrideProvider(PushDeliveriesRepository)
+      .useValue(deliveries)
       .overrideProvider(PUSH_SENDER)
       .useValue(sender)
       .overrideProvider(OAUTH_CLIENTS)
@@ -205,6 +228,7 @@ describe('Notification send on open (e2e)', () => {
     sessions.clear();
     locations.clear();
     notifications.clear();
+    deliveries.clear();
     sender.clear();
     for (const client of Object.values(oauth)) {
       client.profiles.clear();
@@ -232,7 +256,15 @@ describe('Notification send on open (e2e)', () => {
     const res = await open(owner.sessionId, owner.bearer).expect(200);
     await settleNotifications();
 
+    // 오픈은 큐에 넣기만 한다. 작업자가 돌아야 보낸다.
+    expect(sender.sent).toEqual([]);
+    expect(queuedEndpoints()).toEqual(
+      [truckOnly.endpoint, nearbyIn.endpoint, both.endpoint].sort(),
+    );
+    await runWorker();
+
     expect(res.body).toMatchObject({ id: owner.sessionId, status: 'open' });
+    expect(deliveries.list()).toEqual([]);
     expect(sentEndpoints()).toEqual(
       [truckOnly.endpoint, nearbyIn.endpoint, both.endpoint].sort(),
     );
@@ -273,7 +305,10 @@ describe('Notification send on open (e2e)', () => {
 
     await open(owner.sessionId, owner.bearer).expect(200);
     await settleNotifications();
+    await runWorker();
 
+    expect(sentEndpoints()).toEqual([expired.endpoint, alive.endpoint].sort());
+    expect(deliveries.list()).toEqual([]);
     expect(notifications.byEndpoint(expired.endpoint)).toBeUndefined();
     expect(notifications.trucksOf(expired.endpoint)).toEqual([]);
     expect(notifications.nearbyOf(expired.endpoint)).toBeUndefined();
@@ -297,6 +332,7 @@ describe('Notification send on open (e2e)', () => {
 
     const res = await open(owner.sessionId, owner.bearer);
     await settleNotifications();
+    await runWorker();
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -306,17 +342,148 @@ describe('Notification send on open (e2e)', () => {
       share_url: owner.shareUrl,
     });
     expect(sender.sent).toHaveLength(2);
+    // 실패한 발송은 지우지 않고 30초 뒤로 미룬다(첫 시도).
+    expect(deliveries.list()).toEqual([
+      expect.objectContaining({
+        attempts: 1,
+        lockedUntil: null,
+        nextAttemptAt: new Date(NOW.getTime() + 30_000),
+      }),
+      expect.objectContaining({
+        attempts: 1,
+        lockedUntil: null,
+        nextAttemptAt: new Date(NOW.getTime() + 30_000),
+      }),
+    ]);
   });
 
-  it('발송이 끝나지 않아도 오픈 응답을 기다리게 하지 않는다', async () => {
+  it('실패한 발송은 30초·2분 뒤에 다시 보내고, 3번째도 실패하면 포기한다', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const owner = await readySession();
+    const flaky = await subscribeTruck(owner.truckId);
+    sender.respond = () => Promise.reject(new Error('socket hang up'));
+
+    await open(owner.sessionId, owner.bearer).expect(200);
+    await settleNotifications();
+    await runWorker();
+    expect(sender.sent).toHaveLength(1);
+
+    // 30초가 되기 전에는 다시 보내지 않는다.
+    vi.setSystemTime(new Date(NOW.getTime() + 29_999));
+    await runWorker();
+    expect(sender.sent).toHaveLength(1);
+    vi.setSystemTime(new Date(NOW.getTime() + 30_000));
+    await runWorker();
+    expect(sender.sent).toHaveLength(2);
+
+    // 그 뒤 2분
+    vi.setSystemTime(new Date(NOW.getTime() + 30_000 + 119_999));
+    await runWorker();
+    expect(sender.sent).toHaveLength(2);
+    vi.setSystemTime(new Date(NOW.getTime() + 30_000 + 120_000));
+    await runWorker();
+
+    expect(sender.sent).toHaveLength(3);
+    expect(
+      sender.sent.every(
+        (push) => push.subscription.endpoint === flaky.endpoint,
+      ),
+    ).toBe(true);
+    expect(deliveries.list()).toEqual([]);
+    // 구독은 지우지 않는다(만료가 아님).
+    expect(notifications.trucksOf(flaky.endpoint)).toEqual([owner.truckId]);
+  });
+
+  it('두 번째 시도에 성공하면 그때 행을 지운다(남은 TTL 로 보낸다)', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const owner = await readySession();
     await subscribeTruck(owner.truckId);
-    sender.respond = () => new Promise(() => undefined);
+    sender.respond = () =>
+      Promise.reject(new WebPushError('Server error', 503, {}, '', ''));
+
+    await open(owner.sessionId, owner.bearer).expect(200);
+    await settleNotifications();
+    await runWorker();
+    sender.respond = () => Promise.resolve({ statusCode: 201 });
+    vi.setSystemTime(new Date(NOW.getTime() + 30_000));
+    await runWorker();
+
+    expect(sender.sent).toHaveLength(2);
+    expect(sender.sent[1].options).toMatchObject({ TTL: 3600 - 30 });
+    expect(deliveries.list()).toEqual([]);
+  });
+
+  it('오픈 뒤 1시간이 지나도록 보내지 못한 발송은 보내지 않고 버린다', async () => {
+    const owner = await readySession();
+    await subscribeTruck(owner.truckId);
+
+    await open(owner.sessionId, owner.bearer).expect(200);
+    await settleNotifications();
+    vi.setSystemTime(new Date(NOW.getTime() + 3600_000));
+    await runWorker();
+
+    expect(sender.sent).toEqual([]);
+    expect(deliveries.list()).toEqual([]);
+  });
+
+  it('작업자가 결과를 쓰지 못하고 멈춰도(임대 120초) 임대가 끝나면 다시 보낸다', async () => {
+    const owner = await readySession();
+    const subscription = await subscribeTruck(owner.truckId);
+    await open(owner.sessionId, owner.bearer).expect(200);
+    await settleNotifications();
+    // 다른 서버가 잡고 멈춘 상황: claim 만 하고 결과를 쓰지 않는다.
+    await deliveries.claim(50, 120);
+
+    await runWorker();
+    expect(sender.sent).toEqual([]);
+    vi.setSystemTime(new Date(NOW.getTime() + 120_000));
+    await runWorker();
+    expect(sender.sent).toEqual([]);
+
+    vi.setSystemTime(new Date(NOW.getTime() + 120_001));
+    await runWorker();
+
+    expect(sentEndpoints()).toEqual([subscription.endpoint]);
+    expect(deliveries.list()).toEqual([]);
+  });
+
+  it('발송 예약(큐에 넣기)이 끝나지 않아도 오픈 응답을 기다리게 하지 않는다', async () => {
+    const owner = await readySession();
+    await subscribeTruck(owner.truckId);
+    const enqueue = vi
+      .spyOn(deliveries, 'enqueue')
+      .mockReturnValue(new Promise<number>(() => undefined));
 
     const res = await open(owner.sessionId, owner.bearer);
 
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('open');
+    expect(res.body).toEqual({
+      id: owner.sessionId,
+      status: 'open',
+      opened_at: NOW.toISOString(),
+      share_url: owner.shareUrl,
+    });
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    // 큐에 넣기는 아직 끝나지 않았다(응답은 이미 왔다).
+    let settled = false;
+    void notifyOpened.mock.results[0].value.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(sender.sent).toEqual([]);
+  });
+
+  it('앱을 띄우기만 하면 발송 작업자는 돌지 않는다(main.ts 가 start() 한다)', async () => {
+    const owner = await readySession();
+    await subscribeTruck(owner.truckId);
+    await open(owner.sessionId, owner.bearer).expect(200);
+    await settleNotifications();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(sender.sent).toEqual([]);
+    expect(deliveries.list()).toHaveLength(1);
   });
 
   it('다시 오픈하면 409 이고 알림을 또 보내지 않는다(트럭당 하루 한 번)', async () => {
@@ -324,10 +491,12 @@ describe('Notification send on open (e2e)', () => {
     await subscribeTruck(owner.truckId);
     await open(owner.sessionId, owner.bearer).expect(200);
     await settleNotifications();
+    await runWorker();
     expect(sender.sent).toHaveLength(1);
 
     await open(owner.sessionId, owner.bearer).expect(409);
     await settleNotifications();
+    await runWorker();
 
     expect(notifyOpened).toHaveBeenCalledTimes(1);
     expect(sender.sent).toHaveLength(1);
@@ -338,8 +507,10 @@ describe('Notification send on open (e2e)', () => {
 
     await open(owner.sessionId, owner.bearer).expect(200);
     await settleNotifications();
+    await runWorker();
 
     expect(notifyOpened).toHaveBeenCalledTimes(1);
+    expect(deliveries.list()).toEqual([]);
     expect(sender.sent).toEqual([]);
   });
 });

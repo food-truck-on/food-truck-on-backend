@@ -39,6 +39,11 @@ export interface EnvironmentVariables {
    * 각 항목은 경로·끝 슬래시·쿼리 없는 http·https 출처(예: `https://food-truck-on.example`)여야 하고 `*` 는 받지 않는다.
    */
   CORS_ORIGINS: string[];
+  /**
+   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)를 열지 여부. `true`·`false` 만 받고(앞뒤 공백은 지움, 대소문자 구분),
+   * 없거나 비어 있으면 false. 로컬에서만 켜고 운영(Render)에는 넣지 않는다.
+   */
+  SWAGGER_ENABLED: boolean;
 }
 
 const DEFAULT_PORT = 3000;
@@ -46,6 +51,8 @@ const DEFAULT_JWT_ACCESS_EXPIRES_IN = '1h';
 const DEFAULT_REFRESH_TOKEN_TTL_DAYS = 14;
 const DEFAULT_CUSTOMER_RATE_LIMIT_PER_MINUTE = 60;
 const DEFAULT_TRUST_PROXY_HOPS = 1;
+/** Swagger 문서는 기본으로 닫는다(운영에 API 구조를 공개하지 않는다). */
+const DEFAULT_SWAGGER_ENABLED = false;
 /** HS256 키는 해시 출력(256bit) 이상이어야 무차별 대입에 버틴다. */
 const JWT_ACCESS_SECRET_MIN_LENGTH = 32;
 /** 단위가 없는 문자열은 jsonwebtoken 이 밀리초로 해석하므로 단위를 반드시 받는다. */
@@ -260,6 +267,34 @@ function parseNonNegativeInteger(
   return parsed;
 }
 
+/**
+ * 선택 불리언 값. 없거나 빈 값이면 `defaultValue`. 앞뒤 공백을 지운 값이 정확히 `true`·`false` 여야 한다
+ * (대소문자 구분: `TRUE`·`1`·`yes` 같은 모호한 값은 오타일 수 있어 기동 시 에러로 막는다).
+ */
+function parseBoolean(
+  key: string,
+  value: unknown,
+  defaultValue: boolean,
+): boolean {
+  if (value === undefined) {
+    return defaultValue;
+  }
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  const text = typeof value === 'string' ? value.trim() : undefined;
+  if (text === '') {
+    return defaultValue;
+  }
+  if (text === 'true') {
+    return true;
+  }
+  if (text === 'false') {
+    return false;
+  }
+  throw new Error(`환경 변수 ${key} 는 true 또는 false 여야 합니다.`);
+}
+
 export function validate(
   config: Record<string, unknown>,
 ): EnvironmentVariables & Record<string, unknown> {
@@ -298,5 +333,10 @@ export function validate(
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: parseVapidSubject(config),
     CORS_ORIGINS: parseCorsOrigins(config),
+    SWAGGER_ENABLED: parseBoolean(
+      'SWAGGER_ENABLED',
+      config.SWAGGER_ENABLED,
+      DEFAULT_SWAGGER_ENABLED,
+    ),
   };
 }

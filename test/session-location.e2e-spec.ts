@@ -139,7 +139,7 @@ describe('Session location (e2e)', () => {
       .compile();
 
     app = moduleRef.createNestApplication();
-    setupApp(app);
+    setupApp(app, { swaggerEnabled: true });
     await app.init();
   });
 

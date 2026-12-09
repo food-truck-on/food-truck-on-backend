@@ -13,7 +13,7 @@ describe('App (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    setupApp(app);
+    setupApp(app, { swaggerEnabled: true });
     await app.init();
   });
 

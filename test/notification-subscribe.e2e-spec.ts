@@ -62,7 +62,10 @@ async function createApp(
       .useValue(createCustomerThrottlerOptions(rateLimit));
   }
   const app = (await builder.compile()).createNestApplication();
-  setupApp(app, rateLimit !== undefined ? { trustProxyHops: 1 } : {});
+  setupApp(app, {
+    swaggerEnabled: true,
+    ...(rateLimit !== undefined ? { trustProxyHops: 1 } : {}),
+  });
   await app.init();
   return { app, foodTrucks, notifications };
 }

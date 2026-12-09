@@ -25,6 +25,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     'delete',
     'eq',
     'neq',
+    'in',
     'order',
     'maybeSingle',
     'single',
@@ -513,6 +514,37 @@ describe('SessionsRepository', () => {
     ]);
   });
 
+  it('linkSessionMenus 는 그 세션의 스냅샷 id 목록만 menu_id 를 바꾸고 바뀐 행 수를 돌려준다', async () => {
+    const { client, calls } = fakeClient({
+      data: [{ id: 21 }, { id: 23 }],
+      error: null,
+    });
+
+    await expect(
+      new SessionsRepository(client).linkSessionMenus(9, [21, 23], 100),
+    ).resolves.toBe(2);
+    expect(calls).toEqual([
+      { method: 'from', args: ['session_menus'] },
+      { method: 'update', args: [{ menu_id: 100 }] },
+      { method: 'eq', args: ['session_id', 9] },
+      { method: 'in', args: ['id', [21, 23]] },
+      { method: 'select', args: ['id'] },
+    ]);
+  });
+
+  it('linkSessionMenus 는 id 목록이 비면 쓰지 않고 0, 결과가 null 이면 0', async () => {
+    const empty = fakeClient({ data: null, error: null });
+    await expect(
+      new SessionsRepository(empty.client).linkSessionMenus(9, [], 100),
+    ).resolves.toBe(0);
+    expect(empty.calls).toEqual([]);
+
+    const none = fakeClient({ data: null, error: null });
+    await expect(
+      new SessionsRepository(none.client).linkSessionMenus(9, [21], 100),
+    ).resolves.toBe(0);
+  });
+
   it('insertSessionMenus 는 한 번의 INSERT 로 snake_case 행을 넣고 id 오름차순 도메인 모델로 돌려준다', async () => {
     const { client, calls } = fakeClient({
       data: [
@@ -563,6 +595,11 @@ describe('SessionsRepository', () => {
       (repo) => repo.updateLocation(10, locationPatch),
     ],
     ['listSessionMenus', 'session_menus', (repo) => repo.listSessionMenus(10)],
+    [
+      'linkSessionMenus',
+      'session_menus',
+      (repo) => repo.linkSessionMenus(9, [21], 100),
+    ],
     ['markOpen', 'store_sessions', (repo) => repo.markOpen(10, new Date())],
     ['revertOpen', 'store_sessions', (repo) => repo.revertOpen(10)],
     ['markClosed', 'store_sessions', (repo) => repo.markClosed(10, new Date())],

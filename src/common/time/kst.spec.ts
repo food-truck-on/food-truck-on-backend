@@ -1,4 +1,4 @@
-import { todayKst } from './kst.js';
+import { addDays, todayKst } from './kst.js';
 
 describe('todayKst', () => {
   it('UTC 14:59 는 KST 같은 날 23:59 다', () => {
@@ -20,5 +20,35 @@ describe('todayKst', () => {
 
   it('인자가 없으면 현재 시각을 쓴다', () => {
     expect(todayKst()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('addDays', () => {
+  it('하루 전·후를 계산한다', () => {
+    expect(addDays('2026-12-09', -1)).toBe('2026-12-08');
+    expect(addDays('2026-12-09', 1)).toBe('2026-12-10');
+    expect(addDays('2026-12-09', 0)).toBe('2026-12-09');
+  });
+
+  it('월 경계: 3월 1일의 하루 전은 2월 말일이다(윤년 포함)', () => {
+    expect(addDays('2026-03-01', -1)).toBe('2026-02-28');
+    expect(addDays('2028-03-01', -1)).toBe('2028-02-29');
+    expect(addDays('2026-05-01', -1)).toBe('2026-04-30');
+  });
+
+  it('연 경계: 1월 1일의 하루 전은 지난해 12월 31일이다', () => {
+    expect(addDays('2027-01-01', -1)).toBe('2026-12-31');
+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
+  });
+
+  it.each([
+    '2026-1-01',
+    '2026/12/09',
+    '',
+    '2026-12-09T00:00',
+    '2026-02-30',
+    '2026-13-01',
+  ])('형식이 틀렸거나 없는 날짜(%j)면 Error', (value) => {
+    expect(() => addDays(value, -1)).toThrow(Error);
   });
 });

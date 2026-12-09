@@ -52,6 +52,11 @@ export class InMemorySessionsRepository {
   insertSessionMenusFailAfterInsert = false;
   /** 설정하면 `deleteSessionMenus` 가 아무것도 지우지 않고 이 오류로 거절한다(한 번). */
   deleteSessionMenusError: Error | null = null;
+  /**
+   * true 면 `linkSessionMenus` 가 아무것도 바꾸지 않고 0(행)을 돌려준다(한 번).
+   * 확인 뒤 스냅샷이 지워져 갱신된 행이 없는 경우를 재현한다.
+   */
+  linkSessionMenusNoRows = false;
   private linkedLocations: InMemoryLocationsRepository | null = null;
   private nextId = 1;
   private nextMenuId = 1;
@@ -185,6 +190,27 @@ export class InMemorySessionsRepository {
     return Promise.resolve();
   }
 
+  /** 실제 저장소처럼 그 세션의 스냅샷 중 `sessionMenuIds` 의 `menuId` 를 바꾸고 바뀐 행 수를 돌려준다. */
+  linkSessionMenus(
+    sessionId: number,
+    sessionMenuIds: number[],
+    menuId: number,
+  ): Promise<number> {
+    if (this.linkSessionMenusNoRows) {
+      this.linkSessionMenusNoRows = false;
+      return Promise.resolve(0);
+    }
+    let count = 0;
+    for (const id of sessionMenuIds) {
+      const snapshot = this.sessionMenus.get(id);
+      if (snapshot && snapshot.sessionId === sessionId) {
+        snapshot.menuId = menuId;
+        count += 1;
+      }
+    }
+    return Promise.resolve(count);
+  }
+
   listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
     return Promise.resolve(this.snapshotsOf(sessionId).map((m) => ({ ...m })));
   }
@@ -268,5 +294,6 @@ export class InMemorySessionsRepository {
     this.insertSessionMenusError = null;
     this.insertSessionMenusFailAfterInsert = false;
     this.deleteSessionMenusError = null;
+    this.linkSessionMenusNoRows = false;
   }
 }

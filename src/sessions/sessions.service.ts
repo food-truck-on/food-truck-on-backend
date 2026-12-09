@@ -27,6 +27,8 @@ import {
 import {
   SessionAlreadyExistsError,
   SessionLocationNotFoundError,
+  SessionOpenRejectedError,
+  type SessionOpenRejection,
   SessionsRepository,
 } from './sessions.repository.js';
 
@@ -90,9 +92,18 @@ export interface ClosedSessionView {
   status: 'closed';
 }
 
-/** 로그용 오류 설명 */
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** 오픈 DB 함수의 거절 토큰 → 사전 검사와 같은 HTTP 오류(같은 메시지) */
+function toOpenHttpError(
+  reason: SessionOpenRejection,
+): NotFoundException | ConflictException {
+  switch (reason) {
+    case 'SESSION_NOT_FOUND':
+      return new NotFoundException(SESSION_NOT_FOUND_MESSAGE);
+    case 'SESSION_NOT_PREPARING':
+      return new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
+    case 'SESSION_MENU_REQUIRED':
+      return new ConflictException(SESSION_MENU_REQUIRED_MESSAGE);
+  }
 }
 
 /**
@@ -188,10 +199,10 @@ export class SessionsService {
    * STORE-SESSION-2. 세션 소유자를 확인하고(없음 404, 남의 것 403) 오픈한다.
    * 조건(하나라도 어긋나면 각자 다른 메시지의 409, 이 순서로 본다):
    * `preparing` 상태, 세션 날짜가 오늘(KST), 위치(좌표) 설정됨, 트럭의 판매 중 메뉴 1개 이상.
-   * 1. `status = 'preparing'` 조건부 UPDATE 로 `open`·`opened_at = now`. 0행이면(동시 오픈) 409.
-   * 2. 그 세션의 기존 스냅샷을 지우고(이전 시도의 잔여 행) 판매 중 메뉴의 이름·가격을
-   *    `session_menus` 에 한 번에 저장한다(스냅샷, 품절 여부와 무관). 삭제·저장이
-   *    실패하면 상태를 `preparing`·`opened_at = null` 로 되돌리고 500. 되돌리기 실패는 로그만 남긴다.
+   * 확인을 통과하면 DB 함수(`open_store_session`, 트랜잭션 하나)를 한 번 부른다. 함수는 세션 행을 잠그고
+   * `open`·`opened_at = now` 로 바꾼 뒤, 기존 스냅샷을 지우고 판매 중 메뉴의 이름·가격을 `session_menus` 에
+   * 저장한다(품절 여부와 무관). 중간에 실패하면 전부 되돌아가므로 서버의 되돌리기는 없다(DB 오류는 500).
+   * 확인 뒤 다른 요청이 먼저 오픈했거나 메뉴가 판매 중지된 경쟁은 함수가 거절하고, 사전 검사와 같은 409 로 바꾼다.
    */
   async open(
     sessionId: number,
@@ -223,28 +234,14 @@ export class SessionsService {
       throw new NotFoundException(SESSION_NOT_FOUND_MESSAGE);
     }
 
-    const opened = await this.sessions.markOpen(sessionId, now);
-    if (!opened) {
-      throw new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
-    }
+    let opened: StoreSession;
     try {
-      // 이전 오픈 시도에서 남은 스냅샷이 있으면 지우고 새로 저장한다(항상 한 벌).
-      await this.sessions.deleteSessionMenus(sessionId);
-      await this.sessions.insertSessionMenus(
-        sessionId,
-        activeMenus.map((menu) => ({
-          menuId: menu.id,
-          name: menu.name,
-          price: menu.price,
-        })),
-      );
+      opened = await this.sessions.openWithSnapshot(sessionId, now);
     } catch (error) {
-      // 원문은 로그로만 남긴다(응답에는 내보내지 않는다). 오픈을 되돌리고 500.
-      this.logger.error(
-        `store_sessions.open: 세션 메뉴 스냅샷 갱신(삭제·저장) 실패, 오픈을 되돌림 (sessionId=${sessionId}): ${describe(error)}`,
-      );
-      await this.revertOpen(sessionId);
-      throw new InternalServerErrorException();
+      if (error instanceof SessionOpenRejectedError) {
+        throw toOpenHttpError(error.reason);
+      }
+      throw error;
     }
     return {
       id: opened.id,
@@ -279,28 +276,10 @@ export class SessionsService {
     }
     const closed = await this.sessions.markClosed(sessionId, now);
     if (!closed) {
-      // 확인 뒤 상태가 open 이 아니게 됨. 대개 다른 요청이 먼저 종료한 경우(closed)다.
-      // 드물게 진행 중이던 오픈이 스냅샷 갱신 실패로 되돌려져(revertOpen) preparing 이 됐을 수도 있지만,
-      // 응답 메시지는 그대로 '이미 종료'로 둔다(다시 조회하면 실제 상태를 알 수 있다).
+      // 확인 뒤 상태가 open 이 아니게 됨. 다른 요청이 먼저 종료한 경우(closed)다.
       throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
     }
     return { id: closed.id, status: 'closed' };
-  }
-
-  /** 오픈 되돌리기. 실패해도 던지지 않고 로그만 남긴다(호출자가 500 을 낸다). */
-  private async revertOpen(sessionId: number): Promise<void> {
-    try {
-      const reverted = await this.sessions.revertOpen(sessionId);
-      if (!reverted) {
-        this.logger.error(
-          `store_sessions.open: 세션 메뉴 저장 실패 뒤 되돌릴 open 세션이 없음 (sessionId=${sessionId})`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `store_sessions.open: 세션 메뉴 저장 실패 뒤 오픈 되돌리기 실패 (sessionId=${sessionId}): ${describe(error)}`,
-      );
-    }
   }
 
   private async findOrCreate(

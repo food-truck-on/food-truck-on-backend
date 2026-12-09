@@ -37,6 +37,11 @@ export class InMemoryMenusRepository {
   }
 
   create(input: CreateMenuInput): Promise<Menu> {
+    return Promise.resolve(this.insert(input));
+  }
+
+  /** `create` 의 동기판. 세션 가짜 저장소의 DB 함수 흉내가 한 번에 처리할 때 쓴다. */
+  insert(input: CreateMenuInput): Menu {
     const now = new Date();
     const menu: Menu = {
       id: this.nextId,
@@ -48,7 +53,7 @@ export class InMemoryMenusRepository {
     };
     this.menus.set(menu.id, menu);
     this.nextId += 1;
-    return Promise.resolve({ ...menu });
+    return { ...menu };
   }
 
   updateInFoodTruck(
@@ -70,21 +75,6 @@ export class InMemoryMenusRepository {
     };
     this.menus.set(menuId, updated);
     return Promise.resolve({ ...updated });
-  }
-
-  /** 실제 저장소처럼 그 트럭의 메뉴만 `isActive = true` 로 바꾸고 바뀐 메뉴를 id 순으로 돌려준다. */
-  activateInFoodTruck(foodTruckId: number, menuIds: number[]): Promise<Menu[]> {
-    const updated: Menu[] = [];
-    for (const menuId of menuIds) {
-      const menu = this.menus.get(menuId);
-      if (!menu || menu.foodTruckId !== foodTruckId) {
-        continue;
-      }
-      const next: Menu = { ...menu, isActive: true, updatedAt: new Date() };
-      this.menus.set(menuId, next);
-      updated.push({ ...next });
-    }
-    return Promise.resolve(updated.sort((a, b) => a.id - b.id));
   }
 
   findInFoodTruck(foodTruckId: number, menuId: number): Promise<Menu | null> {

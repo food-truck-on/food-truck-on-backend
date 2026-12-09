@@ -104,6 +104,7 @@ describe('Customer truck detail (e2e)', () => {
     foodTrucks.linkMenus(menus);
     foodTrucks.linkSessions(sessions);
     sessions.linkLocations(locations);
+    sessions.linkMenus(menus);
     menus.linkSessions(sessions);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],

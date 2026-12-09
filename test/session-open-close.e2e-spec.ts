@@ -152,6 +152,7 @@ describe('Session open/close (e2e)', () => {
     foodTrucks.linkMenus(menus);
     foodTrucks.linkSessions(sessions);
     sessions.linkLocations(locations);
+    sessions.linkMenus(menus);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -376,9 +377,9 @@ describe('Session open/close (e2e)', () => {
       );
     });
 
-    it('확인 뒤 다른 요청이 먼저 오픈하면(조건부 갱신 0행) 409, 메뉴를 저장하지 않는다', async () => {
+    it('확인 뒤 다른 요청이 먼저 오픈하면(DB 함수가 SESSION_NOT_PREPARING 으로 거절) 409, 메뉴를 저장하지 않는다', async () => {
       const { bearer, sessionId } = await readySession();
-      sessions.beforeMarkOpen = () => {
+      sessions.beforeOpenWithSnapshot = () => {
         const session = sessions.sessions.get(sessionId);
         if (session) {
           session.status = 'open';
@@ -394,10 +395,45 @@ describe('Session open/close (e2e)', () => {
       expect(sessions.snapshotsOf(sessionId)).toEqual([]);
     });
 
-    it('세션 메뉴 저장이 실패하면 500, 상태가 preparing 으로 돌아오고 스냅샷이 없다', async () => {
+    it('확인 뒤 판매 중 메뉴가 모두 내려가면(DB 함수가 SESSION_MENU_REQUIRED 로 거절) 409, 상태 그대로', async () => {
+      const { bearer, sessionId } = await readySession();
+      sessions.beforeOpenWithSnapshot = () => {
+        for (const menu of menus.menus.values()) {
+          menus.set(menu.id, { isActive: false });
+        }
+      };
+
+      const res = await post('open', sessionId, bearer);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe(
+        '판매 중인 메뉴를 1개 이상 등록해 주세요.',
+      );
+      expect(sessions.sessions.get(sessionId)).toMatchObject({
+        status: 'preparing',
+        openedAt: null,
+      });
+      expect(sessions.snapshotsOf(sessionId)).toEqual([]);
+    });
+
+    it('확인 뒤 세션이 지워지면(DB 함수가 SESSION_NOT_FOUND 로 거절) 404', async () => {
+      const { bearer, sessionId } = await readySession();
+      sessions.beforeOpenWithSnapshot = () => {
+        sessions.sessions.delete(sessionId);
+      };
+
+      const res = await post('open', sessionId, bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({
+        error: { code: 'NOT_FOUND', message: '영업 세션을 찾을 수 없습니다.' },
+      });
+    });
+
+    it('오픈 DB 함수가 실패하면(트랜잭션 롤백) 500, 상태가 preparing 그대로이고 스냅샷이 없으며 다시 오픈할 수 있다', async () => {
       vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       const { bearer, truckId, sessionId } = await readySession();
-      sessions.insertSessionMenusError = new Error(
+      sessions.openWithSnapshotError = new Error(
         'insert failed (secret detail)',
       );
 
@@ -414,32 +450,26 @@ describe('Session open/close (e2e)', () => {
       const today = await getToday(truckId, bearer);
       expect(today.body).toMatchObject({ status: 'preparing', menu_count: 1 });
 
-      // 되돌렸으므로 다시 오픈할 수 있다.
+      // 바뀐 것이 없으므로 다시 오픈할 수 있다.
       await post('open', sessionId, bearer).expect(200);
       expect(sessions.snapshotsOf(sessionId)).toHaveLength(1);
     });
 
-    it('메뉴가 저장됐는데 응답이 실패해도 500·preparing 이고, 다시 오픈하면 스냅샷은 한 벌이다', async () => {
-      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    it('이전 시도의 잔여 스냅샷이 있어도 오픈하면 스냅샷은 판매 중 메뉴 한 벌이다', async () => {
       const { bearer, truckId, sessionId } = await readySession();
       await addMenu(truckId, bearer, '치즈 타코야끼');
-      sessions.insertSessionMenusFailAfterInsert = true;
-
-      const res = await post('open', sessionId, bearer);
-
-      expect(res.status).toBe(500);
-      expect(res.body).toEqual(errorBody('INTERNAL_SERVER_ERROR'));
-      expect(JSON.stringify(res.body)).not.toContain('secret detail');
-      expect(sessions.sessions.get(sessionId)).toMatchObject({
-        status: 'preparing',
-        openedAt: null,
+      sessions.addSessionMenu(sessionId, {
+        menuId: null,
+        name: '잔여 행',
+        price: 1000,
       });
-      // 잔여 행이 남아 있다(DB 에는 들어감)
-      expect(sessions.snapshotsOf(sessionId)).toHaveLength(2);
 
       await post('open', sessionId, bearer).expect(200);
 
-      expect(sessions.snapshotsOf(sessionId)).toHaveLength(2);
+      expect(sessions.snapshotsOf(sessionId).map(({ name }) => name)).toEqual([
+        '타코야끼 8알',
+        '치즈 타코야끼',
+      ]);
       const today = await getToday(truckId, bearer);
       expect(today.body).toMatchObject({
         status: 'open',
@@ -451,10 +481,15 @@ describe('Session open/close (e2e)', () => {
       });
     });
 
-    it('남은 스냅샷 삭제가 실패하면 500, preparing 으로 돌아온다', async () => {
+    it('잔여 스냅샷이 있는 상태에서 오픈 DB 함수가 실패하면 500, 상태·잔여 스냅샷 모두 그대로다(일부만 반영되지 않음)', async () => {
       vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       const { bearer, sessionId } = await readySession();
-      sessions.deleteSessionMenusError = new Error('delete (secret detail)');
+      const leftover = sessions.addSessionMenu(sessionId, {
+        menuId: null,
+        name: '잔여 행',
+        price: 1000,
+      });
+      sessions.openWithSnapshotError = new Error('delete (secret detail)');
 
       const res = await post('open', sessionId, bearer);
 
@@ -464,27 +499,7 @@ describe('Session open/close (e2e)', () => {
         status: 'preparing',
         openedAt: null,
       });
-      expect(sessions.snapshotsOf(sessionId)).toEqual([]);
-    });
-
-    it('메뉴 저장과 되돌리기가 모두 실패해도 500, 원문을 내보내지 않는다', async () => {
-      const logError = vi
-        .spyOn(Logger.prototype, 'error')
-        .mockImplementation(() => undefined);
-      const { bearer, sessionId } = await readySession();
-      sessions.insertSessionMenusError = new Error('insert (secret detail)');
-      vi.spyOn(sessions, 'revertOpen').mockRejectedValueOnce(
-        new Error('revert (secret detail)'),
-      );
-
-      const res = await post('open', sessionId, bearer);
-
-      expect(res.status).toBe(500);
-      expect(res.body).toEqual(errorBody('INTERNAL_SERVER_ERROR'));
-      expect(JSON.stringify(res.body)).not.toContain('secret detail');
-      expect(logError).toHaveBeenCalledWith(
-        expect.stringContaining('되돌리기 실패'),
-      );
+      expect(sessions.snapshotsOf(sessionId)).toEqual([leftover]);
     });
 
     it.each([
@@ -496,10 +511,10 @@ describe('Session open/close (e2e)', () => {
             .mockRejectedValueOnce(new Error('db down (secret detail)')),
       ],
       [
-        '오픈 갱신',
+        '오픈 DB 함수',
         () =>
           vi
-            .spyOn(sessions, 'markOpen')
+            .spyOn(sessions, 'openWithSnapshot')
             .mockRejectedValueOnce(new Error('db down (secret detail)')),
       ],
       [

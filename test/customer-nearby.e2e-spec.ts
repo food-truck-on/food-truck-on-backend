@@ -117,6 +117,7 @@ describe('Customer nearby (e2e)', () => {
     foodTrucks.linkMenus(menus);
     foodTrucks.linkSessions(sessions);
     sessions.linkLocations(locations);
+    sessions.linkMenus(menus);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })

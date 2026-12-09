@@ -44,7 +44,10 @@ export interface MenuUpdate {
 }
 
 /** 오늘(KST) 품절로 바꾼 메뉴만 품절이다. 날이 바뀌면 저절로 풀린다. */
-export function isSoldOutToday(menu: Menu, now: Date): boolean {
+export function isSoldOutToday(
+  menu: Pick<Menu, 'soldOutDate'>,
+  now: Date,
+): boolean {
   return menu.soldOutDate === todayKst(now);
 }
 

@@ -3,6 +3,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MockInstance } from 'vitest';
 import {
   CustomerRepository,
+  DETAIL_FOOD_TRUCK_COLUMNS,
+  DETAIL_MENU_COLUMNS,
+  DETAIL_SESSION_COLUMNS,
+  DETAIL_SESSION_MENU_COLUMNS,
+  MENU_SOLD_OUT_COLUMNS,
   NEARBY_CANDIDATE_COLUMNS,
   NEARBY_MAX_CANDIDATES,
   type NearbyCandidateRow,
@@ -27,6 +32,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     'lte',
     'order',
     'limit',
+    'maybeSingle',
   ]) {
     builder[method] = (...args: unknown[]) => {
       calls.push({ method, args });
@@ -235,6 +241,270 @@ describe('CustomerRepository', () => {
       );
       expect(logError).toHaveBeenCalledWith(
         expect.stringContaining('secret db detail'),
+      );
+    });
+  });
+
+  /** 각 상세 조회의 DB 오류를 원문 없이 500 으로 바꾸는지 확인한다. */
+  async function expectHidden500(
+    call: (repo: CustomerRepository) => Promise<unknown>,
+    table: string,
+  ) {
+    const { client } = fakeClient({
+      data: null,
+      error: { message: 'secret db detail', code: 'XX000' },
+    });
+
+    const promise = call(new CustomerRepository(client));
+
+    await expect(promise).rejects.toBeInstanceOf(InternalServerErrorException);
+    await expect(promise).rejects.not.toHaveProperty(
+      'message',
+      expect.stringContaining('secret'),
+    );
+    expect(logError).toHaveBeenCalledWith(expect.stringContaining(`${table}.`));
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining('secret db detail'),
+    );
+  }
+
+  describe('findFoodTruckByShareSlug', () => {
+    it('share_slug 로 id·name 만 읽는다(owner_id 제외)', async () => {
+      const { client, calls } = fakeClient({
+        data: { id: '3', name: '타코야끼 달인' },
+        error: null,
+      });
+
+      const result = await new CustomerRepository(
+        client,
+      ).findFoodTruckByShareSlug('a1b2c3d4e5');
+
+      expect(result).toEqual({ id: 3, name: '타코야끼 달인' });
+      expect(calls).toEqual([
+        { method: 'from', args: ['food_trucks'] },
+        { method: 'select', args: [DETAIL_FOOD_TRUCK_COLUMNS] },
+        { method: 'eq', args: ['share_slug', 'a1b2c3d4e5'] },
+        { method: 'maybeSingle', args: [] },
+      ]);
+      expect(DETAIL_FOOD_TRUCK_COLUMNS).toBe('id, name');
+    });
+
+    it('없으면 null', async () => {
+      const { client } = fakeClient({ data: null, error: null });
+
+      await expect(
+        new CustomerRepository(client).findFoodTruckByShareSlug('none'),
+      ).resolves.toBeNull();
+    });
+
+    it('DB 오류는 500', async () => {
+      await expectHidden500(
+        (repo) => repo.findFoodTruckByShareSlug('a1b2c3d4e5'),
+        'food_trucks',
+      );
+    });
+  });
+
+  describe('findTodaySession', () => {
+    it('트럭·날짜로 세션을 읽고 numeric 문자열 좌표를 number 로 바꾼다', async () => {
+      const { client, calls } = fakeClient({
+        data: {
+          id: '7',
+          status: 'open',
+          location_label: '행복아파트 정문 앞',
+          latitude: '37.1234567',
+          longitude: '127.1234567',
+          open_time: '16:00:00',
+          close_time: null,
+        },
+        error: null,
+      });
+
+      const result = await new CustomerRepository(client).findTodaySession(
+        3,
+        '2026-12-09',
+      );
+
+      expect(result).toEqual({
+        id: 7,
+        status: 'open',
+        locationLabel: '행복아파트 정문 앞',
+        latitude: 37.1234567,
+        longitude: 127.1234567,
+        openTime: '16:00:00',
+        closeTime: null,
+      });
+      expect(calls).toEqual([
+        { method: 'from', args: ['store_sessions'] },
+        { method: 'select', args: [DETAIL_SESSION_COLUMNS] },
+        { method: 'eq', args: ['food_truck_id', 3] },
+        { method: 'eq', args: ['session_date', '2026-12-09'] },
+        { method: 'maybeSingle', args: [] },
+      ]);
+    });
+
+    it('좌표가 없으면 null 로 둔다', async () => {
+      const { client } = fakeClient({
+        data: {
+          id: 7,
+          status: 'preparing',
+          location_label: null,
+          latitude: null,
+          longitude: null,
+          open_time: null,
+          close_time: null,
+        },
+        error: null,
+      });
+
+      const result = await new CustomerRepository(client).findTodaySession(
+        3,
+        '2026-12-09',
+      );
+
+      expect(result).toMatchObject({
+        status: 'preparing',
+        latitude: null,
+        longitude: null,
+      });
+    });
+
+    it('없으면 null', async () => {
+      const { client } = fakeClient({ data: null, error: null });
+
+      await expect(
+        new CustomerRepository(client).findTodaySession(3, '2026-12-09'),
+      ).resolves.toBeNull();
+    });
+
+    it('DB 오류는 500', async () => {
+      await expectHidden500(
+        (repo) => repo.findTodaySession(3, '2026-12-09'),
+        'store_sessions',
+      );
+    });
+  });
+
+  describe('findActiveMenus', () => {
+    it('트럭의 판매 중 메뉴를 필요한 컬럼만 id 순으로 읽는다', async () => {
+      const { client, calls } = fakeClient({
+        data: [
+          { id: '1', name: '타코야끼 8알', price: '5000', sold_out_date: null },
+          {
+            id: 2,
+            name: '타코야끼 12알',
+            price: 7000,
+            sold_out_date: '2026-12-09',
+          },
+        ],
+        error: null,
+      });
+
+      const result = await new CustomerRepository(client).findActiveMenus(3);
+
+      expect(result).toEqual([
+        { id: 1, name: '타코야끼 8알', price: 5000, soldOutDate: null },
+        {
+          id: 2,
+          name: '타코야끼 12알',
+          price: 7000,
+          soldOutDate: '2026-12-09',
+        },
+      ]);
+      expect(calls).toEqual([
+        { method: 'from', args: ['menus'] },
+        { method: 'select', args: [DETAIL_MENU_COLUMNS] },
+        { method: 'eq', args: ['food_truck_id', 3] },
+        { method: 'eq', args: ['is_active', true] },
+        { method: 'order', args: ['id', { ascending: true }] },
+      ]);
+    });
+
+    it('데이터가 null 이면 빈 배열', async () => {
+      const { client } = fakeClient({ data: null, error: null });
+
+      await expect(
+        new CustomerRepository(client).findActiveMenus(3),
+      ).resolves.toEqual([]);
+    });
+
+    it('DB 오류는 500', async () => {
+      await expectHidden500((repo) => repo.findActiveMenus(3), 'menus');
+    });
+  });
+
+  describe('findSessionMenus', () => {
+    it('세션 스냅샷을 id 순으로 읽고 menu_id null 을 그대로 둔다', async () => {
+      const { client, calls } = fakeClient({
+        data: [
+          { id: '10', menu_id: '1', name: '타코야끼 8알', price: '5000' },
+          { id: 11, menu_id: null, name: '지운 메뉴', price: 3000 },
+        ],
+        error: null,
+      });
+
+      const result = await new CustomerRepository(client).findSessionMenus(7);
+
+      expect(result).toEqual([
+        { id: 10, menuId: 1, name: '타코야끼 8알', price: 5000 },
+        { id: 11, menuId: null, name: '지운 메뉴', price: 3000 },
+      ]);
+      expect(calls).toEqual([
+        { method: 'from', args: ['session_menus'] },
+        { method: 'select', args: [DETAIL_SESSION_MENU_COLUMNS] },
+        { method: 'eq', args: ['session_id', 7] },
+        { method: 'order', args: ['id', { ascending: true }] },
+      ]);
+    });
+
+    it('DB 오류는 500', async () => {
+      await expectHidden500(
+        (repo) => repo.findSessionMenus(7),
+        'session_menus',
+      );
+    });
+  });
+
+  describe('findMenuSoldOutDates', () => {
+    it('트럭의 메뉴 중 id 목록의 품절 날짜를 한 번에(in) 읽는다', async () => {
+      const { client, calls } = fakeClient({
+        data: [
+          { id: '1', sold_out_date: '2026-12-09' },
+          { id: 2, sold_out_date: null },
+        ],
+        error: null,
+      });
+
+      const result = await new CustomerRepository(client).findMenuSoldOutDates(
+        3,
+        [1, 2],
+      );
+
+      expect(result).toEqual([
+        { id: 1, soldOutDate: '2026-12-09' },
+        { id: 2, soldOutDate: null },
+      ]);
+      expect(calls).toEqual([
+        { method: 'from', args: ['menus'] },
+        { method: 'select', args: [MENU_SOLD_OUT_COLUMNS] },
+        { method: 'eq', args: ['food_truck_id', 3] },
+        { method: 'in', args: ['id', [1, 2]] },
+      ]);
+    });
+
+    it('id 목록이 비면 조회하지 않고 빈 배열', async () => {
+      const { client, calls } = fakeClient({ data: [], error: null });
+
+      await expect(
+        new CustomerRepository(client).findMenuSoldOutDates(3, []),
+      ).resolves.toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('DB 오류는 500', async () => {
+      await expectHidden500(
+        (repo) => repo.findMenuSoldOutDates(3, [1]),
+        'menus',
       );
     });
   });

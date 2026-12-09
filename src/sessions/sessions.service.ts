@@ -5,8 +5,12 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { todayKst } from '../common/time/kst.js';
+import type { EnvironmentVariables } from '../config/env.validation.js';
 import { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import { FoodTrucksRepository } from '../food-trucks/food-trucks.repository.js';
+import { buildShareUrl } from '../food-trucks/share-url.js';
 import { LocationsRepository } from '../locations/locations.repository.js';
 import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
 import { MenusRepository } from '../menus/menus.repository.js';
@@ -15,7 +19,10 @@ import type {
   StoreSession,
   StoreSessionStatus,
 } from './session.model.js';
-import { SessionOwnershipService } from './session-ownership.service.js';
+import {
+  SESSION_NOT_FOUND_MESSAGE,
+  SessionOwnershipService,
+} from './session-ownership.service.js';
 import {
   SessionAlreadyExistsError,
   SessionLocationNotFoundError,
@@ -24,6 +31,19 @@ import {
 
 export const SESSION_CLOSED_MESSAGE =
   '영업이 종료된 세션은 위치를 바꿀 수 없습니다.';
+
+/** STORE-SESSION-2 오픈 조건별 409 메시지 */
+export const SESSION_NOT_PREPARING_MESSAGE =
+  '이미 오픈했거나 영업이 종료된 세션입니다.';
+export const SESSION_NOT_TODAY_MESSAGE = '오늘 영업 세션만 오픈할 수 있습니다.';
+export const SESSION_LOCATION_REQUIRED_MESSAGE =
+  '영업 위치를 먼저 설정해 주세요.';
+export const SESSION_MENU_REQUIRED_MESSAGE =
+  '판매 중인 메뉴를 1개 이상 등록해 주세요.';
+
+/** STORE-SESSION-3 종료 조건별 409 메시지 */
+export const SESSION_NOT_OPENED_MESSAGE = '아직 오픈하지 않은 세션입니다.';
+export const SESSION_ALREADY_CLOSED_MESSAGE = '이미 영업이 종료된 세션입니다.';
 
 /** 오늘 세션 화면의 메뉴 한 줄 */
 export interface TodaySessionMenuView {
@@ -54,14 +74,34 @@ export interface SessionLocationView {
   closeTime: string | null;
 }
 
+/** 오픈 결과 (STORE-SESSION-2) */
+export interface OpenedSessionView {
+  id: number;
+  status: 'open';
+  openedAt: Date;
+  /** 손님 공유 페이지 주소(FOOD-TRUCK-1 의 share_url 과 같은 규칙) */
+  shareUrl: string;
+}
+
+/** 영업 종료 결과 (STORE-SESSION-3) */
+export interface ClosedSessionView {
+  id: number;
+  status: 'closed';
+}
+
+/** 로그용 오류 설명 */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** DB `time`(`HH:mm:ss`)을 `HH:mm` 으로 자른다. null 이면 null. */
 export function toHourMinute(value: string | null): string | null {
   return value === null ? null : value.slice(0, 5);
 }
 
 /**
- * 영업 세션 (STORE-SESSION-1, LOCATION-4).
- * `now` 는 오늘 날짜(KST) 계산에 쓰는 현재 시각이다(테스트에서 고정한다).
+ * 영업 세션 (STORE-SESSION-1~3, LOCATION-4).
+ * `now` 는 오늘 날짜(KST) 계산·오픈/종료 시각에 쓰는 현재 시각이다(테스트에서 고정한다).
  */
 @Injectable()
 export class SessionsService {
@@ -73,6 +113,8 @@ export class SessionsService {
     private readonly menus: MenusRepository,
     private readonly sessionOwnership: SessionOwnershipService,
     private readonly locations: LocationsRepository,
+    private readonly foodTrucks: FoodTrucksRepository,
+    private readonly config: ConfigService<EnvironmentVariables, true>,
   ) {}
 
   /**
@@ -144,6 +186,123 @@ export class SessionsService {
       openTime: toHourMinute(updated.openTime),
       closeTime: toHourMinute(updated.closeTime),
     };
+  }
+
+  /**
+   * STORE-SESSION-2. 세션 소유자를 확인하고(없음 404, 남의 것 403) 오픈한다.
+   * 조건(하나라도 어긋나면 각자 다른 메시지의 409, 이 순서로 본다):
+   * `preparing` 상태, 세션 날짜가 오늘(KST), 위치(좌표) 설정됨, 트럭의 판매 중 메뉴 1개 이상.
+   * 1. `status = 'preparing'` 조건부 UPDATE 로 `open`·`opened_at = now`. 0행이면(동시 오픈) 409.
+   * 2. 그 세션의 기존 스냅샷을 지우고(이전 시도의 잔여 행) 판매 중 메뉴의 이름·가격을
+   *    `session_menus` 에 한 번에 저장한다(스냅샷, 품절 여부와 무관). 삭제·저장이
+   *    실패하면 상태를 `preparing`·`opened_at = null` 로 되돌리고 500. 되돌리기 실패는 로그만 남긴다.
+   */
+  async open(
+    sessionId: number,
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<OpenedSessionView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
+    );
+    if (session.status !== 'preparing') {
+      throw new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
+    }
+    if (session.sessionDate !== todayKst(now)) {
+      throw new ConflictException(SESSION_NOT_TODAY_MESSAGE);
+    }
+    if (session.latitude === null || session.longitude === null) {
+      throw new ConflictException(SESSION_LOCATION_REQUIRED_MESSAGE);
+    }
+    const activeMenus = await this.menus.findActiveByFoodTruck(
+      session.foodTruckId,
+    );
+    if (activeMenus.length === 0) {
+      throw new ConflictException(SESSION_MENU_REQUIRED_MESSAGE);
+    }
+    const foodTruck = await this.foodTrucks.findById(session.foodTruckId);
+    if (!foodTruck) {
+      // 소유자 확인 뒤 트럭이 지워짐. 소유자 확인과 같은 규칙으로 없는 세션으로 본다.
+      throw new NotFoundException(SESSION_NOT_FOUND_MESSAGE);
+    }
+
+    const opened = await this.sessions.markOpen(sessionId, now);
+    if (!opened) {
+      throw new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
+    }
+    try {
+      // 이전 오픈 시도에서 남은 스냅샷이 있으면 지우고 새로 저장한다(항상 한 벌).
+      await this.sessions.deleteSessionMenus(sessionId);
+      await this.sessions.insertSessionMenus(
+        sessionId,
+        activeMenus.map((menu) => ({
+          menuId: menu.id,
+          name: menu.name,
+          price: menu.price,
+        })),
+      );
+    } catch (error) {
+      // 원문은 로그로만 남긴다(응답에는 내보내지 않는다). 오픈을 되돌리고 500.
+      this.logger.error(
+        `store_sessions.open: 세션 메뉴 저장 실패, 오픈을 되돌림 (sessionId=${sessionId}): ${describe(error)}`,
+      );
+      await this.revertOpen(sessionId);
+      throw new InternalServerErrorException();
+    }
+    return {
+      id: opened.id,
+      status: 'open',
+      openedAt: opened.openedAt ?? now,
+      shareUrl: buildShareUrl(
+        this.config.get('OAUTH_REDIRECT_URI', { infer: true }),
+        foodTruck.shareSlug,
+      ),
+    };
+  }
+
+  /**
+   * STORE-SESSION-3. 세션 소유자를 확인하고(없음 404, 남의 것 403) 영업을 종료한다.
+   * `open` 세션만 닫을 수 있다(지난 날짜도 가능). `preparing`·`closed` 면 각자 다른 메시지의 409.
+   * `status = 'open'` 조건부 UPDATE 로 `closed`·`closed_at = now`. 0행이면(동시 종료) 409.
+   */
+  async close(
+    sessionId: number,
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<ClosedSessionView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
+    );
+    if (session.status === 'preparing') {
+      throw new ConflictException(SESSION_NOT_OPENED_MESSAGE);
+    }
+    if (session.status === 'closed') {
+      throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
+    }
+    const closed = await this.sessions.markClosed(sessionId, now);
+    if (!closed) {
+      // open 에서 바뀔 수 있는 상태는 closed 뿐이다(다른 요청이 먼저 종료함).
+      throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
+    }
+    return { id: closed.id, status: 'closed' };
+  }
+
+  /** 오픈 되돌리기. 실패해도 던지지 않고 로그만 남긴다(호출자가 500 을 낸다). */
+  private async revertOpen(sessionId: number): Promise<void> {
+    try {
+      const reverted = await this.sessions.revertOpen(sessionId);
+      if (!reverted) {
+        this.logger.error(
+          `store_sessions.open: 세션 메뉴 저장 실패 뒤 되돌릴 open 세션이 없음 (sessionId=${sessionId})`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `store_sessions.open: 세션 메뉴 저장 실패 뒤 오픈 되돌리기 실패 (sessionId=${sessionId}): ${describe(error)}`,
+      );
+    }
   }
 
   private async findOrCreate(

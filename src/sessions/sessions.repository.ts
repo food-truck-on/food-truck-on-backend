@@ -10,6 +10,7 @@ import type {
   CreateStoreSessionInput,
   SessionLocationPatch,
   SessionMenu,
+  SessionMenuSnapshotInput,
   StoreSession,
   StoreSessionStatus,
 } from './session.model.js';
@@ -240,6 +241,107 @@ export class SessionsRepository {
     }
     const [row] = (data ?? []) as StoreSessionRow[];
     return row ? toStoreSession(row) : null;
+  }
+
+  /**
+   * `preparing` 세션을 `open` 으로 바꾸고 `opened_at` 을 남긴다(STORE-SESSION-2).
+   * 상태 조건부 UPDATE 라 동시 요청 중 하나만 성공한다. 갱신된 행이 없으면 null.
+   */
+  async markOpen(
+    sessionId: number,
+    openedAt: Date,
+  ): Promise<StoreSession | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ status: 'open', opened_at: openedAt.toISOString() })
+      .eq('id', sessionId)
+      .eq('status', 'preparing')
+      .select('*');
+    if (error) {
+      throw this.fail('markOpen', error);
+    }
+    const [row] = (data ?? []) as StoreSessionRow[];
+    return row ? toStoreSession(row) : null;
+  }
+
+  /**
+   * 오픈을 되돌린다(`open` → `preparing`, `opened_at = null`). 세션 메뉴 저장이 실패했을 때 쓴다.
+   * 그 사이 다른 요청이 상태를 바꿔 갱신된 행이 없으면 null.
+   */
+  async revertOpen(sessionId: number): Promise<StoreSession | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ status: 'preparing', opened_at: null })
+      .eq('id', sessionId)
+      .eq('status', 'open')
+      .select('*');
+    if (error) {
+      throw this.fail('revertOpen', error);
+    }
+    const [row] = (data ?? []) as StoreSessionRow[];
+    return row ? toStoreSession(row) : null;
+  }
+
+  /**
+   * `open` 세션을 `closed` 로 바꾸고 `closed_at` 을 남긴다(STORE-SESSION-3).
+   * 상태 조건부 UPDATE 다. 갱신된 행이 없으면 null.
+   */
+  async markClosed(
+    sessionId: number,
+    closedAt: Date,
+  ): Promise<StoreSession | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ status: 'closed', closed_at: closedAt.toISOString() })
+      .eq('id', sessionId)
+      .eq('status', 'open')
+      .select('*');
+    if (error) {
+      throw this.fail('markClosed', error);
+    }
+    const [row] = (data ?? []) as StoreSessionRow[];
+    return row ? toStoreSession(row) : null;
+  }
+
+  /**
+   * 세션의 메뉴 스냅샷을 모두 지운다. 오픈 때 새로 저장하기 전에 불러,
+   * 이전 오픈 시도에서 남은 행(저장은 됐지만 응답이 실패한 경우)이 두 벌이 되지 않게 한다.
+   */
+  async deleteSessionMenus(sessionId: number): Promise<void> {
+    const { error } = await this.client
+      .from(SESSION_MENUS_TABLE)
+      .delete()
+      .eq('session_id', sessionId);
+    if (error) {
+      throw this.fail('deleteSessionMenus', error, SESSION_MENUS_TABLE);
+    }
+  }
+
+  /**
+   * 세션 메뉴 스냅샷을 한 번의 INSERT(한 문장이라 전부 들어가거나 하나도 안 들어감)로 저장한다.
+   * 저장한 행을 id 오름차순으로 돌려준다.
+   */
+  async insertSessionMenus(
+    sessionId: number,
+    menus: SessionMenuSnapshotInput[],
+  ): Promise<SessionMenu[]> {
+    const { data, error } = await this.client
+      .from(SESSION_MENUS_TABLE)
+      .insert(
+        menus.map((menu) => ({
+          session_id: sessionId,
+          menu_id: menu.menuId,
+          name: menu.name,
+          price: menu.price,
+        })),
+      )
+      .select('*');
+    if (error) {
+      throw this.fail('insertSessionMenus', error, SESSION_MENUS_TABLE);
+    }
+    return ((data ?? []) as SessionMenuRow[])
+      .map(toSessionMenu)
+      .sort((a, b) => a.id - b.id);
   }
 
   /** 세션 메뉴 스냅샷 목록. id 오름차순. 없으면 빈 배열. */

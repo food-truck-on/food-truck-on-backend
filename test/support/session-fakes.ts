@@ -2,6 +2,7 @@ import type {
   CreateStoreSessionInput,
   SessionLocationPatch,
   SessionMenu,
+  SessionMenuSnapshotInput,
   StoreSession,
 } from '../../src/sessions/session.model.js';
 import {
@@ -37,6 +38,20 @@ export class InMemorySessionsRepository {
    * 세션을 종료하거나 장소를 지운 경쟁을 재현할 때 쓴다.
    */
   beforeUpdateLocation: (() => void) | null = null;
+  /**
+   * `markOpen` 이 UPDATE 하기 직전에 한 번 부른다. 확인 뒤 다른 요청이
+   * 먼저 오픈한 경쟁을 재현할 때 쓴다.
+   */
+  beforeMarkOpen: (() => void) | null = null;
+  /** 설정하면 `insertSessionMenus` 가 아무것도 넣지 않고 이 오류로 거절한다(한 번). */
+  insertSessionMenusError: Error | null = null;
+  /**
+   * true 면 `insertSessionMenus` 가 행은 넣은 뒤 오류로 거절한다(한 번).
+   * DB 에는 들어갔지만 응답이 실패한 경우(네트워크 등)를 재현한다.
+   */
+  insertSessionMenusFailAfterInsert = false;
+  /** 설정하면 `deleteSessionMenus` 가 아무것도 지우지 않고 이 오류로 거절한다(한 번). */
+  deleteSessionMenusError: Error | null = null;
   private linkedLocations: InMemoryLocationsRepository | null = null;
   private nextId = 1;
   private nextMenuId = 1;
@@ -104,6 +119,72 @@ export class InMemorySessionsRepository {
     return Promise.resolve({ ...session });
   }
 
+  /** 실제 저장소처럼 `preparing` 세션만 `open` 으로 바꾼다. 아니면 null(0행). */
+  markOpen(sessionId: number, openedAt: Date): Promise<StoreSession | null> {
+    const hook = this.beforeMarkOpen;
+    this.beforeMarkOpen = null;
+    hook?.();
+    return Promise.resolve(
+      this.transition(sessionId, 'preparing', {
+        status: 'open',
+        openedAt: new Date(openedAt),
+      }),
+    );
+  }
+
+  /** 실제 저장소처럼 `open` 세션만 `preparing`·`openedAt = null` 로 되돌린다. */
+  revertOpen(sessionId: number): Promise<StoreSession | null> {
+    return Promise.resolve(
+      this.transition(sessionId, 'open', {
+        status: 'preparing',
+        openedAt: null,
+      }),
+    );
+  }
+
+  /** 실제 저장소처럼 `open` 세션만 `closed` 로 바꾼다. 아니면 null(0행). */
+  markClosed(sessionId: number, closedAt: Date): Promise<StoreSession | null> {
+    return Promise.resolve(
+      this.transition(sessionId, 'open', {
+        status: 'closed',
+        closedAt: new Date(closedAt),
+      }),
+    );
+  }
+
+  /** 한 번의 INSERT 처럼 전부 넣거나(성공) 하나도 넣지 않는다(`insertSessionMenusError`). */
+  insertSessionMenus(
+    sessionId: number,
+    menus: SessionMenuSnapshotInput[],
+  ): Promise<SessionMenu[]> {
+    const failure = this.insertSessionMenusError;
+    this.insertSessionMenusError = null;
+    if (failure) {
+      return Promise.reject(failure);
+    }
+    const inserted = menus.map((menu) => ({
+      ...this.addSessionMenu(sessionId, menu),
+    }));
+    if (this.insertSessionMenusFailAfterInsert) {
+      this.insertSessionMenusFailAfterInsert = false;
+      return Promise.reject(new Error('response lost (secret detail)'));
+    }
+    return Promise.resolve(inserted);
+  }
+
+  /** 세션의 스냅샷을 모두 지운다(`deleteSessionMenusError` 면 지우지 않고 거절). */
+  deleteSessionMenus(sessionId: number): Promise<void> {
+    const failure = this.deleteSessionMenusError;
+    this.deleteSessionMenusError = null;
+    if (failure) {
+      return Promise.reject(failure);
+    }
+    for (const menu of this.snapshotsOf(sessionId)) {
+      this.sessionMenus.delete(menu.id);
+    }
+    return Promise.resolve();
+  }
+
   listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
     return Promise.resolve(this.snapshotsOf(sessionId).map((m) => ({ ...m })));
   }
@@ -156,6 +237,19 @@ export class InMemorySessionsRepository {
       .sort((a, b) => a.id - b.id);
   }
 
+  private transition(
+    sessionId: number,
+    expected: StoreSession['status'],
+    values: Partial<StoreSession>,
+  ): StoreSession | null {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.status !== expected) {
+      return null;
+    }
+    Object.assign(session, values, { updatedAt: new Date() });
+    return { ...session };
+  }
+
   find(foodTruckId: number, date: string): StoreSession | undefined {
     for (const session of this.sessions.values()) {
       if (session.foodTruckId === foodTruckId && session.sessionDate === date) {
@@ -170,5 +264,9 @@ export class InMemorySessionsRepository {
     this.sessionMenus.clear();
     this.beforeCreate = null;
     this.beforeUpdateLocation = null;
+    this.beforeMarkOpen = null;
+    this.insertSessionMenusError = null;
+    this.insertSessionMenusFailAfterInsert = false;
+    this.deleteSessionMenusError = null;
   }
 }

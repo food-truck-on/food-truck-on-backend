@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Post,
   Put,
   UseGuards,
 } from '@nestjs/common';
@@ -26,6 +27,8 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
 import { PositiveIntParam } from '../common/decorators/positive-int-param.decorator.js';
 import type { User } from '../users/user.model.js';
+import { CloseSessionResponseDto } from './dto/close-session-response.dto.js';
+import { OpenSessionResponseDto } from './dto/open-session-response.dto.js';
 import { SessionLocationResponseDto } from './dto/session-location-response.dto.js';
 import { TodaySessionResponseDto } from './dto/today-session-response.dto.js';
 import { UpdateSessionLocationRequestDto } from './dto/update-session-location-request.dto.js';
@@ -128,7 +131,8 @@ export class SessionsController {
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
-    description: '영업이 종료된(closed) 세션, 또는 확인 뒤 다른 요청이 먼저 영업을 종료함',
+    description:
+      '영업이 종료된(closed) 세션, 또는 확인 뒤 다른 요청이 먼저 영업을 종료함',
   })
   @ApiInternalServerErrorResponse({
     type: ErrorResponseDto,
@@ -156,5 +160,96 @@ export class SessionsController {
       open_time: view.openTime,
       close_time: view.closeTime,
     };
+  }
+
+  @Post('sessions/:sessionId/open')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '오픈하기 (STORE-SESSION-2)',
+    description:
+      '오늘(KST) preparing 세션을 오픈한다. 위치(좌표)가 설정되어 있고 판매 중 메뉴가 1개 이상이어야 한다. 오픈 순간 판매 중 메뉴의 이름·가격을 세션 메뉴 스냅샷으로 저장한다. 본문은 없다(보내도 무시).',
+  })
+  @ApiParam(SESSION_ID_PARAM)
+  @ApiOkResponse({ type: OpenSessionResponseDto, description: '오픈 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'sessionId 가 양의 정수가 아님',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효',
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: '다른 사장님 트럭의 세션',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '세션이 없음',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description:
+      '이미 오픈·종료한 세션, 오늘 세션이 아님, 위치 미설정, 판매 중 메뉴 없음, 또는 다른 요청이 먼저 오픈함',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등. 메뉴 저장 실패 시 오픈을 되돌림)',
+  })
+  async open(
+    @CurrentUser() user: User,
+    @PositiveIntParam('sessionId')
+    sessionId: number,
+  ): Promise<OpenSessionResponseDto> {
+    const view = await this.sessionsService.open(sessionId, user.id);
+    return {
+      id: view.id,
+      status: view.status,
+      opened_at: view.openedAt.toISOString(),
+      share_url: view.shareUrl,
+    };
+  }
+
+  @Post('sessions/:sessionId/close')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '영업종료 (STORE-SESSION-3)',
+    description:
+      'open 세션의 영업을 종료한다(지난 날짜의 open 세션도 가능). 본문은 없다(보내도 무시).',
+  })
+  @ApiParam(SESSION_ID_PARAM)
+  @ApiOkResponse({ type: CloseSessionResponseDto, description: '종료 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'sessionId 가 양의 정수가 아님',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효',
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: '다른 사장님 트럭의 세션',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '세션이 없음',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description:
+      '아직 오픈하지 않은(preparing) 세션, 이미 종료된 세션, 또는 다른 요청이 먼저 종료함',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
+  async close(
+    @CurrentUser() user: User,
+    @PositiveIntParam('sessionId')
+    sessionId: number,
+  ): Promise<CloseSessionResponseDto> {
+    const view = await this.sessionsService.close(sessionId, user.id);
+    return { id: view.id, status: view.status };
   }
 }

@@ -5,7 +5,11 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { EnvironmentVariables } from '../config/env.validation.js';
+import type { FoodTruck } from '../food-trucks/food-truck.model.js';
 import type { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import type { FoodTrucksRepository } from '../food-trucks/food-trucks.repository.js';
 import type { Location } from '../locations/location.model.js';
 import type { LocationsRepository } from '../locations/locations.repository.js';
 import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
@@ -14,6 +18,7 @@ import type { MenusRepository } from '../menus/menus.repository.js';
 import type {
   SessionLocationPatch,
   SessionMenu,
+  SessionMenuSnapshotInput,
   StoreSession,
 } from './session.model.js';
 import type { SessionOwnershipService } from './session-ownership.service.js';
@@ -22,8 +27,15 @@ import {
   SessionLocationNotFoundError,
   type SessionsRepository,
 } from './sessions.repository.js';
+import { SESSION_NOT_FOUND_MESSAGE } from './session-ownership.service.js';
 import {
+  SESSION_ALREADY_CLOSED_MESSAGE,
   SESSION_CLOSED_MESSAGE,
+  SESSION_LOCATION_REQUIRED_MESSAGE,
+  SESSION_MENU_REQUIRED_MESSAGE,
+  SESSION_NOT_OPENED_MESSAGE,
+  SESSION_NOT_PREPARING_MESSAGE,
+  SESSION_NOT_TODAY_MESSAGE,
   SessionsService,
   toHourMinute,
 } from './sessions.service.js';
@@ -31,6 +43,10 @@ import {
 /** KST 2026-12-09 00:30 (UTC 로는 아직 12-08) */
 const now = new Date('2026-12-08T15:30:00.000Z');
 const today = '2026-12-09';
+
+const config = new ConfigService({
+  OAUTH_REDIRECT_URI: 'https://front.example.com/login/callback',
+}) as ConfigService<EnvironmentVariables, true>;
 
 function session(overrides: Partial<StoreSession> = {}): StoreSession {
   return {
@@ -113,6 +129,8 @@ function setup(
     { findActiveByFoodTruck } as unknown as MenusRepository,
     {} as SessionOwnershipService,
     {} as LocationsRepository,
+    {} as FoodTrucksRepository,
+    config,
   );
   return {
     service,
@@ -348,6 +366,8 @@ function setupLocation(
     {} as MenusRepository,
     { assertOwnedSession } as unknown as SessionOwnershipService,
     { findInFoodTruck } as unknown as LocationsRepository,
+    {} as FoodTrucksRepository,
+    config,
   );
   return { service, assertOwnedSession, findInFoodTruck, updateLocation };
 }
@@ -530,6 +550,440 @@ describe('SessionsService.setLocation', () => {
       expect(updateLocation).not.toHaveBeenCalled();
     },
   );
+});
+
+const truck: FoodTruck = {
+  id: 3,
+  ownerId: 7,
+  name: '타코야끼 달인',
+  shareSlug: 'a1b2c3d4e5',
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
+
+/** 오픈할 수 있는 세션: 오늘, preparing, 위치 설정됨 */
+function ready(overrides: Partial<StoreSession> = {}): StoreSession {
+  return session({
+    locationLabel: '행복아파트 정문 앞',
+    latitude: 37.1234567,
+    longitude: 127.1234567,
+    ...overrides,
+  });
+}
+
+function setupOpenClose(
+  options: {
+    owned?: StoreSession | Error;
+    activeMenus?: Menu[];
+    foodTruck?: FoodTruck | null;
+    opened?: StoreSession | null | Error;
+    insertError?: Error;
+    deleteError?: Error;
+    reverted?: StoreSession | null | Error;
+    closed?: StoreSession | null | Error;
+  } = {},
+) {
+  const order: string[] = [];
+  const assertOwnedSession = vi.fn(async () => {
+    order.push('assertOwnedSession');
+    const owned = options.owned ?? ready();
+    if (owned instanceof Error) {
+      throw owned;
+    }
+    return owned;
+  });
+  const findActiveByFoodTruck = vi.fn(async () => {
+    order.push('findActiveByFoodTruck');
+    return options.activeMenus ?? [menu(1, '타코야끼 8알')];
+  });
+  const findById = vi.fn(async () => {
+    order.push('findById');
+    return options.foodTruck === undefined ? truck : options.foodTruck;
+  });
+  const settle = <T>(value: T | Error | undefined, fallback: T): T => {
+    if (value instanceof Error) {
+      throw value;
+    }
+    return value === undefined ? fallback : value;
+  };
+  const markOpen = vi.fn(async (_id: number, at: Date) => {
+    order.push('markOpen');
+    return settle(options.opened, ready({ status: 'open', openedAt: at }));
+  });
+  const deleteSessionMenus = vi.fn(async () => {
+    order.push('deleteSessionMenus');
+    if (options.deleteError) {
+      throw options.deleteError;
+    }
+  });
+  const insertSessionMenus = vi.fn(
+    async (sessionId: number, menus: SessionMenuSnapshotInput[]) => {
+      order.push('insertSessionMenus');
+      if (options.insertError) {
+        throw options.insertError;
+      }
+      return menus.map((m, i) => ({
+        id: 100 + i,
+        sessionId,
+        menuId: m.menuId,
+        name: m.name,
+        price: m.price,
+        createdAt: new Date(),
+      }));
+    },
+  );
+  const revertOpen = vi.fn(async () => {
+    order.push('revertOpen');
+    return settle(options.reverted, ready());
+  });
+  const markClosed = vi.fn(async (_id: number, at: Date) => {
+    order.push('markClosed');
+    return settle(
+      options.closed,
+      ready({ status: 'closed', openedAt: now, closedAt: at }),
+    );
+  });
+  const service = new SessionsService(
+    {} as FoodTruckOwnershipService,
+    {
+      markOpen,
+      deleteSessionMenus,
+      insertSessionMenus,
+      revertOpen,
+      markClosed,
+    } as unknown as SessionsRepository,
+    { findActiveByFoodTruck } as unknown as MenusRepository,
+    { assertOwnedSession } as unknown as SessionOwnershipService,
+    {} as LocationsRepository,
+    { findById } as unknown as FoodTrucksRepository,
+    config,
+  );
+  return {
+    service,
+    order,
+    assertOwnedSession,
+    findActiveByFoodTruck,
+    findById,
+    markOpen,
+    deleteSessionMenus,
+    insertSessionMenus,
+    revertOpen,
+    markClosed,
+  };
+}
+
+async function conflictMessage(promise: Promise<unknown>): Promise<string> {
+  const error = await promise.catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ConflictException);
+  return (error as ConflictException).message;
+}
+
+describe('SessionsService.open', () => {
+  let logError: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    logError = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('조건을 확인한 뒤 오픈하고 판매 중 메뉴를 스냅샷으로 저장해 share_url 과 함께 돌려준다', async () => {
+    const { service, order, assertOwnedSession, markOpen } = setupOpenClose({
+      activeMenus: [menu(1, '타코야끼 8알'), menu(3, '치즈 타코야끼')],
+    });
+
+    const view = await service.open(10, 7, now);
+
+    expect(view).toEqual({
+      id: 10,
+      status: 'open',
+      openedAt: now,
+      shareUrl: 'https://front.example.com/t/a1b2c3d4e5',
+    });
+    expect(assertOwnedSession).toHaveBeenCalledWith(10, 7);
+    expect(markOpen).toHaveBeenCalledWith(10, now);
+    expect(order).toEqual([
+      'assertOwnedSession',
+      'findActiveByFoodTruck',
+      'findById',
+      'markOpen',
+      'deleteSessionMenus',
+      'insertSessionMenus',
+    ]);
+  });
+
+  it('스냅샷은 판매 중 메뉴만(저장소가 거른 목록) 이름·가격을 복사하고, 품절 메뉴도 담는다', async () => {
+    const soldOut = { ...menu(3, '치즈 타코야끼'), soldOutDate: today };
+    const { service, findActiveByFoodTruck, insertSessionMenus } =
+      setupOpenClose({
+        activeMenus: [{ ...menu(1, '타코야끼 8알'), price: 6000 }, soldOut],
+      });
+
+    await service.open(10, 7, now);
+
+    expect(findActiveByFoodTruck).toHaveBeenCalledWith(3);
+    expect(insertSessionMenus).toHaveBeenCalledWith(10, [
+      { menuId: 1, name: '타코야끼 8알', price: 6000 },
+      { menuId: 3, name: '치즈 타코야끼', price: 5000 },
+    ]);
+  });
+
+  it('opened_at 이 갱신 행에 없으면 now 를 쓴다', async () => {
+    const { service } = setupOpenClose({
+      opened: ready({ status: 'open', openedAt: null }),
+    });
+
+    await expect(service.open(10, 7, now)).resolves.toMatchObject({
+      openedAt: now,
+    });
+  });
+
+  it.each<[string, StoreSession, string]>([
+    ['이미 open', ready({ status: 'open' }), SESSION_NOT_PREPARING_MESSAGE],
+    ['이미 closed', ready({ status: 'closed' }), SESSION_NOT_PREPARING_MESSAGE],
+    [
+      '어제 세션',
+      ready({ sessionDate: '2026-12-08' }),
+      SESSION_NOT_TODAY_MESSAGE,
+    ],
+    ['위도 없음', ready({ latitude: null }), SESSION_LOCATION_REQUIRED_MESSAGE],
+    [
+      '경도 없음',
+      ready({ longitude: null }),
+      SESSION_LOCATION_REQUIRED_MESSAGE,
+    ],
+  ])(
+    '%s 이면 고정 메시지의 409 이고 갱신하지 않는다',
+    async (_label, owned, message) => {
+      const { service, markOpen, insertSessionMenus } = setupOpenClose({
+        owned,
+      });
+
+      expect(await conflictMessage(service.open(10, 7, now))).toBe(message);
+      expect(markOpen).not.toHaveBeenCalled();
+      expect(insertSessionMenus).not.toHaveBeenCalled();
+    },
+  );
+
+  it('판매 중 메뉴가 0개면 고정 메시지의 409 이고 갱신하지 않는다', async () => {
+    const { service, markOpen } = setupOpenClose({ activeMenus: [] });
+
+    expect(await conflictMessage(service.open(10, 7, now))).toBe(
+      SESSION_MENU_REQUIRED_MESSAGE,
+    );
+    expect(markOpen).not.toHaveBeenCalled();
+  });
+
+  it('조건은 상태 → 날짜 → 위치 → 메뉴 순으로 본다', async () => {
+    const all = setupOpenClose({
+      owned: ready({
+        status: 'open',
+        sessionDate: '2026-12-08',
+        latitude: null,
+      }),
+      activeMenus: [],
+    });
+    expect(await conflictMessage(all.service.open(10, 7, now))).toBe(
+      SESSION_NOT_PREPARING_MESSAGE,
+    );
+
+    const dateAndLocation = setupOpenClose({
+      owned: ready({ sessionDate: '2026-12-08', latitude: null }),
+      activeMenus: [],
+    });
+    expect(
+      await conflictMessage(dateAndLocation.service.open(10, 7, now)),
+    ).toBe(SESSION_NOT_TODAY_MESSAGE);
+    expect(dateAndLocation.findActiveByFoodTruck).not.toHaveBeenCalled();
+
+    const locationAndMenu = setupOpenClose({
+      owned: ready({ latitude: null }),
+      activeMenus: [],
+    });
+    expect(
+      await conflictMessage(locationAndMenu.service.open(10, 7, now)),
+    ).toBe(SESSION_LOCATION_REQUIRED_MESSAGE);
+  });
+
+  it('"오늘"은 KST 다(UTC 로는 전날이어도 KST 날짜와 같으면 오픈)', async () => {
+    const { service, markOpen } = setupOpenClose({
+      owned: ready({ sessionDate: '2026-12-09' }),
+    });
+
+    await service.open(10, 7, new Date('2026-12-08T15:00:00.000Z'));
+
+    expect(markOpen).toHaveBeenCalled();
+  });
+
+  it('조건부 갱신이 0행이면(다른 요청이 먼저 오픈) 409 이고 메뉴를 저장하지 않는다', async () => {
+    const { service, insertSessionMenus } = setupOpenClose({ opened: null });
+
+    expect(await conflictMessage(service.open(10, 7, now))).toBe(
+      SESSION_NOT_PREPARING_MESSAGE,
+    );
+    expect(insertSessionMenus).not.toHaveBeenCalled();
+  });
+
+  it('소유자 확인 뒤 트럭이 없어지면 404 이고 갱신하지 않는다', async () => {
+    const { service, markOpen } = setupOpenClose({ foodTruck: null });
+
+    const error = await service.open(10, 7, now).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as NotFoundException).message).toBe(
+      SESSION_NOT_FOUND_MESSAGE,
+    );
+    expect(markOpen).not.toHaveBeenCalled();
+  });
+
+  it('메뉴 저장이 실패하면 오픈을 되돌리고 원문 없는 500', async () => {
+    const { service, order, revertOpen } = setupOpenClose({
+      insertError: new Error('insert failed (secret detail)'),
+    });
+
+    const error = await service.open(10, 7, now).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+    expect(revertOpen).toHaveBeenCalledWith(10);
+    expect(order.slice(-2)).toEqual(['insertSessionMenus', 'revertOpen']);
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining('insert failed (secret detail)'),
+    );
+  });
+
+  it('남은 스냅샷 삭제가 실패하면 저장하지 않고 오픈을 되돌린 뒤 원문 없는 500', async () => {
+    const {
+      service,
+      order,
+      deleteSessionMenus,
+      insertSessionMenus,
+      revertOpen,
+    } = setupOpenClose({
+      deleteError: new Error('delete failed (secret detail)'),
+    });
+
+    const error = await service.open(10, 7, now).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+    expect(deleteSessionMenus).toHaveBeenCalledWith(10);
+    expect(insertSessionMenus).not.toHaveBeenCalled();
+    expect(revertOpen).toHaveBeenCalledWith(10);
+    expect(order.slice(-2)).toEqual(['deleteSessionMenus', 'revertOpen']);
+  });
+
+  it.each<[string, StoreSession | null | Error]>([
+    ['되돌리기가 실패해도', new Error('revert failed (secret detail)')],
+    ['되돌릴 open 세션이 없어도(0행)', null],
+  ])('%s 로그만 남기고 500', async (_label, reverted) => {
+    const { service, revertOpen } = setupOpenClose({
+      insertError: new InternalServerErrorException(),
+      reverted,
+    });
+
+    const error = await service.open(10, 7, now).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+    expect(revertOpen).toHaveBeenCalledWith(10);
+    expect(logError).toHaveBeenCalledWith(expect.stringContaining('되돌'));
+  });
+
+  it.each<[string, Error]>([
+    ['403', new ForbiddenException()],
+    ['404', new NotFoundException()],
+  ])(
+    '세션 소유자 확인이 %s 이면 조건 확인·갱신을 하지 않는다',
+    async (_label, failure) => {
+      const { service, findActiveByFoodTruck, markOpen } = setupOpenClose({
+        owned: failure,
+      });
+
+      await expect(service.open(10, 7, now)).rejects.toBe(failure);
+      expect(findActiveByFoodTruck).not.toHaveBeenCalled();
+      expect(markOpen).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('SessionsService.close', () => {
+  it('open 세션을 조건부로 종료하고 { id, status: closed } 를 돌려준다', async () => {
+    const { service, assertOwnedSession, markClosed } = setupOpenClose({
+      owned: ready({ status: 'open', openedAt: now }),
+    });
+
+    await expect(service.close(10, 7, now)).resolves.toEqual({
+      id: 10,
+      status: 'closed',
+    });
+    expect(assertOwnedSession).toHaveBeenCalledWith(10, 7);
+    expect(markClosed).toHaveBeenCalledWith(10, now);
+  });
+
+  it('지난 날짜의 open 세션도 닫을 수 있다', async () => {
+    const { service, markClosed } = setupOpenClose({
+      owned: ready({ status: 'open', sessionDate: '2026-12-01' }),
+    });
+
+    await service.close(10, 7, now);
+
+    expect(markClosed).toHaveBeenCalled();
+  });
+
+  it.each<[string, StoreSession, string]>([
+    ['preparing', ready(), SESSION_NOT_OPENED_MESSAGE],
+    ['closed', ready({ status: 'closed' }), SESSION_ALREADY_CLOSED_MESSAGE],
+  ])(
+    '%s 세션이면 고정 메시지의 409 이고 갱신하지 않는다',
+    async (_label, owned, message) => {
+      const { service, markClosed } = setupOpenClose({ owned });
+
+      expect(await conflictMessage(service.close(10, 7, now))).toBe(message);
+      expect(markClosed).not.toHaveBeenCalled();
+    },
+  );
+
+  it('조건부 갱신이 0행이면(다른 요청이 먼저 종료) 409', async () => {
+    const { service } = setupOpenClose({
+      owned: ready({ status: 'open' }),
+      closed: null,
+    });
+
+    expect(await conflictMessage(service.close(10, 7, now))).toBe(
+      SESSION_ALREADY_CLOSED_MESSAGE,
+    );
+  });
+
+  it('갱신 중 DB 오류(500)는 그대로 전파한다', async () => {
+    const failure = new InternalServerErrorException();
+    const { service } = setupOpenClose({
+      owned: ready({ status: 'open' }),
+      closed: failure,
+    });
+
+    await expect(service.close(10, 7, now)).rejects.toBe(failure);
+  });
+
+  it.each<[string, Error]>([
+    ['403', new ForbiddenException()],
+    ['404', new NotFoundException()],
+  ])('세션 소유자 확인이 %s 이면 갱신하지 않는다', async (_label, failure) => {
+    const { service, markClosed } = setupOpenClose({ owned: failure });
+
+    await expect(service.close(10, 7, now)).rejects.toBe(failure);
+    expect(markClosed).not.toHaveBeenCalled();
+  });
 });
 
 describe('toHourMinute', () => {

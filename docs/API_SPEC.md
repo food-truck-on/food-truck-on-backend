@@ -853,7 +853,23 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 POST /api/v1/sessions/:sessionId/open
 ```
 
-> 위치와 메뉴가 모두 설정된 경우에만 오픈할 수 있다.
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> 위치와 메뉴가 모두 설정된 오늘 세션만 오픈할 수 있다.
+>
+> - `:sessionId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 세션이 없으면 404 `NOT_FOUND`, 있지만 내 트럭의 세션이 아니면 403 `FORBIDDEN`(세션 경로 API 공통 소유자 확인). 이때 아무것도 바꾸지 않는다.
+> - 본문은 받지 않는다(보내도 무시한다).
+> - 오픈 조건 (아래 순서로 보고, 하나라도 어긋나면 409 `CONFLICT`. 메시지가 조건마다 다르다):
+>   1. 상태가 `preparing`이다. 이미 오픈(`open`)했거나 종료(`closed`)한 세션은 다시 열 수 없다.
+>   2. 세션 날짜가 **오늘(KST)**이다. 지난 날짜의 세션은 오픈할 수 없다.
+>   3. 위치(좌표)가 설정되어 있다(`LOCATION-4`).
+>   4. 트럭에 **판매 중(`is_active: true`) 메뉴**가 1개 이상 있다. 품절 여부와는 관계없다.
+> - 오픈하면 `status = open`, `opened_at = 지금`이 되고, 그 순간의 판매 중 메뉴 이름·가격을 **세션 메뉴 스냅샷**(`session_menus`)으로 저장한다(품절 메뉴 포함, 판매를 멈춘 메뉴 제외). 이후 `STORE-SESSION-1`의 `menus`·`menu_count`와 `FOOD-TRUCK-1`의 `today_session.menu_count`는 이 스냅샷 기준이며, 오픈 뒤 메뉴를 추가·수정·삭제해도 바뀌지 않는다.
+> - 동시 요청: 상태가 아직 `preparing`일 때만 바꾼다. 확인한 뒤 다른 요청이 먼저 오픈해 갱신된 행이 없으면 409 `CONFLICT`(메뉴를 저장하지 않는다).
+> - 스냅샷 저장이 실패하면 상태를 `preparing`·`opened_at = null`로 되돌리고 500을 돌려준다. 다시 요청하면 된다.
+> - 스냅샷은 항상 한 벌이다: 오픈할 때 그 세션에 남은 스냅샷(이전 시도에서 저장은 됐지만 응답이 실패한 행 등)을 먼저 지우고 새로 저장한다. 삭제가 실패해도 저장 실패와 같이 되돌리고 500.
+> - `share_url`은 `FOOD-TRUCK-1`·`FOOD-TRUCK-2`와 같은 규칙으로 만든다: 프론트 origin(`OAUTH_REDIRECT_URI`의 origin) + `/t/{share_slug}`.
 
 **Request Body** 없음
 
@@ -863,10 +879,28 @@ POST /api/v1/sessions/:sessionId/open
 {
   "id": 1,
   "status": "open",
-  "opened_at": "2026-09-05T16:00:00Z",
-  "share_url": "https://오늘어디서팔아요.kr/tk-달인-오늘"
+  "opened_at": "2026-09-05T02:00:00.000Z",
+  "share_url": "https://app.example.com/t/a1b2c3d4e5"
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 영업 세션 id |
+| `status` | string | 항상 `open` |
+| `opened_at` | string | 오픈 시각(ISO 8601, UTC) |
+| `share_url` | string | 손님 공유 페이지 주소. 프론트 origin + `/t/{share_slug}` |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:sessionId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님 트럭의 세션 (`내 영업 세션이 아닙니다.`) |
+| 404 | `NOT_FOUND` | 세션이 없음 (`영업 세션을 찾을 수 없습니다.`) |
+| 409 | `CONFLICT` | 이미 오픈·종료한 세션이거나 확인한 뒤 다른 요청이 먼저 오픈함(`이미 오픈했거나 영업이 종료된 세션입니다.`), 오늘 세션이 아님(`오늘 영업 세션만 오픈할 수 있습니다.`), 위치 미설정(`영업 위치를 먼저 설정해 주세요.`), 판매 중 메뉴 없음(`판매 중인 메뉴를 1개 이상 등록해 주세요.`) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등). 스냅샷 저장 실패 시 오픈을 되돌림 |
 
 ---
 
@@ -875,6 +909,16 @@ POST /api/v1/sessions/:sessionId/open
 ```
 POST /api/v1/sessions/:sessionId/close
 ```
+
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> - `:sessionId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 세션이 없으면 404 `NOT_FOUND`, 있지만 내 트럭의 세션이 아니면 403 `FORBIDDEN`(세션 경로 API 공통 소유자 확인). 이때 아무것도 바꾸지 않는다.
+> - 본문은 받지 않는다(보내도 무시한다).
+> - `open` 세션만 종료할 수 있다. 오늘이 아닌 **지난 날짜의 `open` 세션도 닫을 수 있다**(종료를 잊은 세션 정리).
+>   - `preparing`이면 409 `CONFLICT`(`아직 오픈하지 않은 세션입니다.`), `closed`면 409 `CONFLICT`(`이미 영업이 종료된 세션입니다.`).
+> - 종료하면 `status = closed`, `closed_at = 지금`이 된다. 다시 열 수 없고, 위치도 바꿀 수 없다(`LOCATION-4` 409). 세션 메뉴 스냅샷은 그대로 남는다.
+> - 동시 요청: 상태가 아직 `open`일 때만 바꾼다. 확인한 뒤 다른 요청이 먼저 종료해 갱신된 행이 없으면 409 `CONFLICT`(`이미 영업이 종료된 세션입니다.`).
 
 **Request Body** 없음
 
@@ -886,6 +930,22 @@ POST /api/v1/sessions/:sessionId/close
   "status": "closed"
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 영업 세션 id |
+| `status` | string | 항상 `closed` |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:sessionId`가 양의 정수가 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님 트럭의 세션 (`내 영업 세션이 아닙니다.`) |
+| 404 | `NOT_FOUND` | 세션이 없음 (`영업 세션을 찾을 수 없습니다.`) |
+| 409 | `CONFLICT` | 아직 오픈하지 않은 세션(`아직 오픈하지 않은 세션입니다.`), 이미 종료된 세션이거나 확인한 뒤 다른 요청이 먼저 종료함(`이미 영업이 종료된 세션입니다.`) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1054,6 +1114,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
 | STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |
+| STORE-SESSION-2 | `share_url` 예시가 `https://오늘어디서팔아요.kr/tk-달인-오늘` | 프론트 origin + `/t/{share_slug}` | `FOOD-TRUCK-1`·`FOOD-TRUCK-2`의 `share_url`과 같은 공유 페이지 주소 규칙에 맞춤 |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |

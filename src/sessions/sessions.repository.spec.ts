@@ -22,6 +22,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     'select',
     'insert',
     'update',
+    'delete',
     'eq',
     'neq',
     'order',
@@ -422,6 +423,132 @@ describe('SessionsRepository', () => {
     ).not.toContain('secret detail');
   });
 
+  it('markOpen 은 preparing 세션만 조건부로 open·opened_at 으로 바꾸고 갱신된 행을 돌려준다', async () => {
+    const openedAt = new Date('2026-12-09T02:00:00.000Z');
+    const { client, calls } = fakeClient({
+      data: [
+        { ...row, status: 'open', opened_at: '2026-12-09T02:00:00+00:00' },
+      ],
+      error: null,
+    });
+
+    const session = await new SessionsRepository(client).markOpen(10, openedAt);
+
+    expect(session).toMatchObject({ id: 10, status: 'open', openedAt });
+    expect(calls).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+      {
+        method: 'update',
+        args: [{ status: 'open', opened_at: '2026-12-09T02:00:00.000Z' }],
+      },
+      { method: 'eq', args: ['id', 10] },
+      { method: 'eq', args: ['status', 'preparing'] },
+      { method: 'select', args: ['*'] },
+    ]);
+  });
+
+  it('revertOpen 은 open 세션만 조건부로 preparing·opened_at null 로 되돌린다', async () => {
+    const { client, calls } = fakeClient({ data: [row], error: null });
+
+    const session = await new SessionsRepository(client).revertOpen(10);
+
+    expect(session).toMatchObject({ id: 10, status: 'preparing' });
+    expect(calls).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+      { method: 'update', args: [{ status: 'preparing', opened_at: null }] },
+      { method: 'eq', args: ['id', 10] },
+      { method: 'eq', args: ['status', 'open'] },
+      { method: 'select', args: ['*'] },
+    ]);
+  });
+
+  it('markClosed 는 open 세션만 조건부로 closed·closed_at 으로 바꾼다', async () => {
+    const closedAt = new Date('2026-12-09T12:00:00.000Z');
+    const { client, calls } = fakeClient({
+      data: [{ ...row, status: 'closed', closed_at: closedAt.toISOString() }],
+      error: null,
+    });
+
+    const session = await new SessionsRepository(client).markClosed(
+      10,
+      closedAt,
+    );
+
+    expect(session).toMatchObject({ id: 10, status: 'closed', closedAt });
+    expect(calls).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+      {
+        method: 'update',
+        args: [{ status: 'closed', closed_at: '2026-12-09T12:00:00.000Z' }],
+      },
+      { method: 'eq', args: ['id', 10] },
+      { method: 'eq', args: ['status', 'open'] },
+      { method: 'select', args: ['*'] },
+    ]);
+  });
+
+  it.each<[string, (repo: SessionsRepository) => Promise<unknown>, unknown]>([
+    ['markOpen', (repo) => repo.markOpen(10, new Date()), []],
+    ['markOpen', (repo) => repo.markOpen(10, new Date()), null],
+    ['revertOpen', (repo) => repo.revertOpen(10), []],
+    ['markClosed', (repo) => repo.markClosed(10, new Date()), []],
+    ['markClosed', (repo) => repo.markClosed(10, new Date()), null],
+  ])('%s 는 갱신된 행이 없으면(%#) null', async (_name, run, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(run(new SessionsRepository(client))).resolves.toBeNull();
+  });
+
+  it('deleteSessionMenus 는 세션의 스냅샷을 모두 지운다', async () => {
+    const { client, calls } = fakeClient({ data: null, error: null });
+
+    await expect(
+      new SessionsRepository(client).deleteSessionMenus(10),
+    ).resolves.toBeUndefined();
+
+    expect(calls).toEqual([
+      { method: 'from', args: ['session_menus'] },
+      { method: 'delete', args: [] },
+      { method: 'eq', args: ['session_id', 10] },
+    ]);
+  });
+
+  it('insertSessionMenus 는 한 번의 INSERT 로 snake_case 행을 넣고 id 오름차순 도메인 모델로 돌려준다', async () => {
+    const { client, calls } = fakeClient({
+      data: [
+        { ...menuRow, id: 22, menu_id: 3, name: '치즈 타코야끼', price: 6000 },
+        menuRow,
+      ],
+      error: null,
+    });
+
+    const menus = await new SessionsRepository(client).insertSessionMenus(10, [
+      { menuId: 1, name: '타코야끼 8알', price: 5000 },
+      { menuId: 3, name: '치즈 타코야끼', price: 6000 },
+    ]);
+
+    expect(menus.map((m) => m.id)).toEqual([21, 22]);
+    expect(menus[1]).toMatchObject({
+      sessionId: 10,
+      menuId: 3,
+      name: '치즈 타코야끼',
+      price: 6000,
+    });
+    expect(calls).toEqual([
+      { method: 'from', args: ['session_menus'] },
+      {
+        method: 'insert',
+        args: [
+          [
+            { session_id: 10, menu_id: 1, name: '타코야끼 8알', price: 5000 },
+            { session_id: 10, menu_id: 3, name: '치즈 타코야끼', price: 6000 },
+          ],
+        ],
+      },
+      { method: 'select', args: ['*'] },
+    ]);
+  });
+
   it.each<[string, string, (repo: SessionsRepository) => Promise<unknown>]>([
     ['findById', 'store_sessions', (repo) => repo.findById(10)],
     [
@@ -436,6 +563,22 @@ describe('SessionsRepository', () => {
       (repo) => repo.updateLocation(10, locationPatch),
     ],
     ['listSessionMenus', 'session_menus', (repo) => repo.listSessionMenus(10)],
+    ['markOpen', 'store_sessions', (repo) => repo.markOpen(10, new Date())],
+    ['revertOpen', 'store_sessions', (repo) => repo.revertOpen(10)],
+    ['markClosed', 'store_sessions', (repo) => repo.markClosed(10, new Date())],
+    [
+      'deleteSessionMenus',
+      'session_menus',
+      (repo) => repo.deleteSessionMenus(10),
+    ],
+    [
+      'insertSessionMenus',
+      'session_menus',
+      (repo) =>
+        repo.insertSessionMenus(10, [
+          { menuId: 1, name: '타코야끼 8알', price: 5000 },
+        ]),
+    ],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
     async (name, table, run) => {

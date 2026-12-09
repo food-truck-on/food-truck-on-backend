@@ -169,4 +169,57 @@ describe('SessionsController', () => {
     );
     expect(Reflect.getMetadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.OK);
   });
+  it('open 은 현재 사용자로 오픈하고 명세의 키만 snake_case(opened_at ISO 문자열)로 답한다', async () => {
+    const open = vi.fn(async () => ({
+      id: 10,
+      status: 'open' as const,
+      openedAt: new Date('2026-12-09T02:00:00.000Z'),
+      shareUrl: 'https://front.example.com/t/a1b2c3d4e5',
+    }));
+    const controller = new SessionsController({
+      open,
+    } as unknown as SessionsService);
+
+    const result = await controller.open(user, 10);
+
+    expect(result).toEqual({
+      id: 10,
+      status: 'open',
+      opened_at: '2026-12-09T02:00:00.000Z',
+      share_url: 'https://front.example.com/t/a1b2c3d4e5',
+    });
+    expect(Object.keys(result).sort()).toEqual([
+      'id',
+      'opened_at',
+      'share_url',
+      'status',
+    ]);
+    expect(open).toHaveBeenCalledWith(10, 7);
+  });
+
+  it('close 는 현재 사용자로 종료하고 { id, status } 만 답한다', async () => {
+    const close = vi.fn(async () => ({ id: 10, status: 'closed' as const }));
+    const controller = new SessionsController({
+      close,
+    } as unknown as SessionsService);
+
+    const result = await controller.close(user, 10);
+
+    expect(result).toEqual({ id: 10, status: 'closed' });
+    expect(Object.keys(result).sort()).toEqual(['id', 'status']);
+    expect(close).toHaveBeenCalledWith(10, 7);
+  });
+
+  it.each<['open' | 'close', string]>([
+    ['open', 'sessions/:sessionId/open'],
+    ['close', 'sessions/:sessionId/close'],
+  ])('%s 는 POST %s, 200 이다', (name, path) => {
+    const method = handler(name);
+
+    expect(Reflect.getMetadata(METHOD_METADATA, method)).toBe(
+      RequestMethod.POST,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, method)).toBe(path);
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.OK);
+  });
 });

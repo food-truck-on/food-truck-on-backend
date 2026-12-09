@@ -129,6 +129,7 @@ export class CustomerController {
     return {
       id: view.id,
       name: view.name,
+      description: view.description,
       status: view.status,
       location_label: view.locationLabel,
       open_time: view.openTime,

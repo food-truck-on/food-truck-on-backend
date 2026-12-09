@@ -190,6 +190,7 @@ describe('Customer truck detail (e2e)', () => {
     expect((await getDetail(slug).expect(200)).body).toEqual({
       id: truckId,
       name: '타코야끼 달인',
+      description: null,
       ...NULL_TODAY,
       menus: [],
     });
@@ -203,6 +204,7 @@ describe('Customer truck detail (e2e)', () => {
     expect((await getDetail(`${slug}?${HERE}`).expect(200)).body).toEqual({
       id: truckId,
       name: '타코야끼 달인',
+      description: null,
       ...NULL_TODAY,
       menus: [],
     });
@@ -222,6 +224,7 @@ describe('Customer truck detail (e2e)', () => {
     expect(located.body).toEqual({
       id: truckId,
       name: '타코야끼 달인',
+      description: null,
       status: 'preparing',
       location_label: '행복아파트 정문 앞',
       open_time: '16:00',
@@ -314,6 +317,7 @@ describe('Customer truck detail (e2e)', () => {
     expect(closed.body).toEqual({
       id: truckId,
       name: '타코야끼 달인',
+      description: null,
       status: 'closed',
       location_label: '행복아파트 정문 앞',
       open_time: '16:00',
@@ -464,6 +468,7 @@ describe('Customer truck detail (e2e)', () => {
     expect(res.body).toEqual({
       id,
       name: '길거리 떡볶이',
+      description: null,
       ...NULL_TODAY,
       menus: [
         { id: kept.id, name: '떡볶이', price: 4000, is_sold_out: false },
@@ -478,6 +483,59 @@ describe('Customer truck detail (e2e)', () => {
     });
   });
 
+  it('사장님이 트럭 이름·소개글을 바꾸면(FOOD-TRUCK-3) 같은 공유 슬러그의 상세에 바로 반영된다', async () => {
+    const server = app.getHttpServer();
+    oauth.kakao.profiles.set('code-1', {
+      providerId: 'kakao-owner',
+      nickname: '사장님',
+    });
+    const login = await request(server)
+      .post('/api/v1/auth/social')
+      .send({ provider: 'kakao', provider_token: 'code-1' })
+      .expect(200);
+    const bearer = `Bearer ${login.body.access_token as string}`;
+
+    // 등록 때 소개글을 함께 넣는다.
+    const registered = await request(server)
+      .post('/api/v1/food-trucks')
+      .set('Authorization', bearer)
+      .send({ name: '타코야끼 달인', description: '  겉바속촉 타코야끼  ' })
+      .expect(201);
+    const truckId = registered.body.id as number;
+    const slug = foodTrucks.foodTrucks.get(truckId)?.shareSlug as string;
+    const before = await getDetail(slug).expect(200);
+    expect(before.body).toMatchObject({
+      id: truckId,
+      name: '타코야끼 달인',
+      description: '겉바속촉 타코야끼',
+    });
+
+    // 이름·소개글 수정: 공유 슬러그는 그대로라 같은 링크로 새 값이 보인다.
+    const updated = await request(server)
+      .put(`/api/v1/food-trucks/${truckId}`)
+      .set('Authorization', bearer)
+      .send({ name: '타코야끼 명인', description: '새 소개글' })
+      .expect(200);
+    expect(updated.body.share_url).toBe(registered.body.share_url);
+    expect(foodTrucks.foodTrucks.get(truckId)?.shareSlug).toBe(slug);
+    expect((await getDetail(slug).expect(200)).body).toMatchObject({
+      id: truckId,
+      name: '타코야끼 명인',
+      description: '새 소개글',
+    });
+
+    // 소개글을 생략하면(PUT) 지워져 상세에서도 null 이다.
+    await request(server)
+      .put(`/api/v1/food-trucks/${truckId}`)
+      .set('Authorization', bearer)
+      .send({ name: '타코야끼 명인' })
+      .expect(200);
+    expect((await getDetail(slug).expect(200)).body).toMatchObject({
+      name: '타코야끼 명인',
+      description: null,
+    });
+  });
+
   it('응답에는 사장님 정보·share_slug·세션 id·날짜가 없다', async () => {
     const id = await truck('타코야끼 달인', 'takoyaki-dalin');
     session(id, { status: 'open', locationLabel: '정문', ...PLACE });
@@ -486,6 +544,7 @@ describe('Customer truck detail (e2e)', () => {
 
     expect(Object.keys(res.body).sort()).toEqual([
       'close_time',
+      'description',
       'distance_m',
       'id',
       'latitude',

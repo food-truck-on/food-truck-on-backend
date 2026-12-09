@@ -8,7 +8,15 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { todayKst } from '../common/time/kst.js';
 import type { EnvironmentVariables } from '../config/env.validation.js';
-import type { FoodTruck, TodaySessionSummary } from './food-truck.model.js';
+import type {
+  FoodTruck,
+  TodaySessionSummary,
+  UpdateFoodTruckInput,
+} from './food-truck.model.js';
+import {
+  FOOD_TRUCK_NOT_FOUND_MESSAGE,
+  FoodTruckOwnershipService,
+} from './food-truck-ownership.service.js';
 import {
   FoodTruckAlreadyExistsError,
   FoodTrucksRepository,
@@ -26,6 +34,8 @@ const NOT_REGISTERED_MESSAGE = '등록된 푸드트럭이 없습니다.';
 export interface RegisteredFoodTruck {
   id: number;
   name: string;
+  /** 소개글. 없으면 null */
+  description: string | null;
   shareUrl: string;
 }
 
@@ -42,6 +52,7 @@ export class FoodTrucksService {
   constructor(
     private readonly foodTrucks: FoodTrucksRepository,
     private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly ownership: FoodTruckOwnershipService,
   ) {}
 
   /**
@@ -49,8 +60,13 @@ export class FoodTrucksService {
    * - 이미 트럭이 있으면 409. 동시 등록 경쟁(owner unique 위반)도 409.
    * - share_slug 가 겹치면 새 슬러그로 최대 3번까지 시도하고, 그래도 겹치면 500.
    * @param name 앞뒤 공백을 제거한 이름(DTO 가 처리)
+   * @param description 앞뒤 공백을 제거한 소개글. 없으면 null(DTO 가 빈 문자열을 null 로 바꾼다)
    */
-  async register(ownerId: number, name: string): Promise<RegisteredFoodTruck> {
+  async register(
+    ownerId: number,
+    name: string,
+    description: string | null = null,
+  ): Promise<RegisteredFoodTruck> {
     const existing = await this.foodTrucks.findByOwnerId(ownerId);
     if (existing) {
       throw new ConflictException(ALREADY_REGISTERED_MESSAGE);
@@ -61,6 +77,7 @@ export class FoodTrucksService {
         const created = await this.foodTrucks.create({
           ownerId,
           name,
+          description,
           shareSlug: generateShareSlug(),
         });
         return this.toRegistered(created);
@@ -98,10 +115,33 @@ export class FoodTrucksService {
     return { ...this.toRegistered(foodTruck), todaySession };
   }
 
+  /**
+   * 푸드트럭 이름·소개글 수정 (FOOD-TRUCK-3). share_slug(공유 주소)는 바꾸지 않는다.
+   * - 트럭이 없으면 404, 다른 사장님의 트럭이면 403 (FoodTruckOwnershipService).
+   * - 소유자 확인 뒤 트럭이 지워져 바꾼 행이 없으면 404.
+   * @param input 앞뒤 공백을 제거한 이름·소개글(DTO 가 처리). description 이 null 이면 소개글을 지운다.
+   */
+  async update(
+    foodTruckId: number,
+    ownerId: number,
+    input: UpdateFoodTruckInput,
+  ): Promise<RegisteredFoodTruck> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const updated = await this.foodTrucks.update(foodTruckId, {
+      name: input.name,
+      description: input.description,
+    });
+    if (!updated) {
+      throw new NotFoundException(FOOD_TRUCK_NOT_FOUND_MESSAGE);
+    }
+    return this.toRegistered(updated);
+  }
+
   private toRegistered(foodTruck: FoodTruck): RegisteredFoodTruck {
     return {
       id: foodTruck.id,
       name: foodTruck.name,
+      description: foodTruck.description,
       shareUrl: buildShareUrl(
         this.config.get('OAUTH_REDIRECT_URI', { infer: true }),
         foodTruck.shareSlug,

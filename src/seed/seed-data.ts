@@ -86,6 +86,8 @@ export interface SeedTruck {
   /** 고정 식별자. 바꾸면 기존 트럭이 수정되지 않고 새 트럭이 추가된다. */
   key: string;
   name: string;
+  /** 소개글(`food_trucks.description`, 200자 이하). null 이면 소개글 없음 */
+  description: string | null;
   menus: readonly SeedMenu[];
   places: readonly SeedPlace[];
   /** null 이면 세션을 만들지 않는다(목록에 안 나옴) */
@@ -99,6 +101,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'takoyaki',
     name: '타코야끼 달인',
+    description: '겉은 바삭, 속은 촉촉한 오사카식 타코야끼를 바로 구워 드려요.',
     menus: [
       { name: '타코야끼 8알', price: 5000 },
       { name: '타코야끼 12알', price: 7000 },
@@ -129,6 +132,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'dakkochi',
     name: '불맛 닭꼬치',
+    description: '참숯 불맛을 입힌 닭꼬치를 소금·양념·매운맛으로 골라 드세요.',
     menus: [
       { name: '소금 닭꼬치', price: 3500 },
       { name: '양념 닭꼬치', price: 4000 },
@@ -153,6 +157,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'tteokbokki',
     name: '할매 떡볶이',
+    description: '40년 손맛 그대로, 쫄깃한 쌀떡볶이와 순대·튀김을 팔아요.',
     menus: [
       { name: '떡볶이', price: 4000 },
       { name: '순대', price: 4000 },
@@ -178,6 +183,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'coffee',
     name: '커피 한잔 트럭',
+    description: '출근길 한 잔, 매일 아침 볶은 원두로 내리는 커피 트럭이에요.',
     menus: [
       { name: '아메리카노', price: 2500 },
       { name: '카페라테', price: 3500, soldOut: 'yesterday' },
@@ -201,6 +207,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'hotdog',
     name: '수제 핫도그 스탠드',
+    description: '매일 직접 만든 소시지로 굽는 수제 핫도그 스탠드예요.',
     menus: [
       { name: '클래식 핫도그', price: 4500 },
       { name: '칠리 핫도그', price: 5500 },
@@ -224,6 +231,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'bungeoppang',
     name: '황금 붕어빵',
+    description: '팥과 슈크림을 꽉 채운 황금빛 붕어빵을 구워요.',
     menus: [
       { name: '팥 붕어빵 3개', price: 2000 },
       { name: '슈크림 붕어빵 3개', price: 2500 },
@@ -247,6 +255,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'burger',
     name: '수제버거 팩토리',
+    description: '두툼한 수제 패티를 바로 구워 내는 수제버거 트럭이에요.',
     menus: [
       { name: '치즈버거', price: 8000 },
       { name: '베이컨버거', price: 9500 },
@@ -271,6 +280,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'taco',
     name: '멕시칸 타코 트럭',
+    description: '직접 만든 또띠아에 비프·치킨을 듬뿍 올린 멕시칸 타코예요.',
     menus: [
       { name: '비프 타코', price: 6000 },
       { name: '치킨 타코', price: 5500 },
@@ -294,6 +304,7 @@ export const SEED_TRUCKS: readonly SeedTruck[] = [
   {
     key: 'newbie',
     name: '새로 시작한 트럭',
+    description: null,
     menus: [],
     places: [],
     today: null,
@@ -375,7 +386,7 @@ export interface PlannedSession {
 export interface PlannedTruck {
   key: string;
   user: { provider: string; providerId: string; nickname: string };
-  truck: { name: string; shareSlug: string };
+  truck: { name: string; description: string | null; shareSlug: string };
   menus: PlannedMenu[];
   locations: PlannedLocation[];
   sessions: PlannedSession[];
@@ -477,7 +488,11 @@ export function buildSeedPlan(
         providerId: seedProviderId(seed.key),
         nickname: `${seed.name} 사장님`,
       },
-      truck: { name: seed.name, shareSlug: seedShareSlug(seed.key) },
+      truck: {
+        name: seed.name,
+        description: seed.description,
+        shareSlug: seedShareSlug(seed.key),
+      },
       menus,
       locations,
       sessions,

@@ -11,6 +11,7 @@
 | [AUTH-4](#auth-4-회원탈퇴)                              | DELETE | `/api/v1/users/me`                                        | 회원탈퇴            |
 | [FOOD-TRUCK-1](#food-truck-1-내-푸드트럭-조회)             | GET    | `/api/v1/food-trucks/me`                                  | 내 푸드트럭 조회       |
 | [FOOD-TRUCK-2](#food-truck-2-푸드트럭-등록)               | POST   | `/api/v1/food-trucks`                                     | 푸드트럭 등록         |
+| [FOOD-TRUCK-3](#food-truck-3-푸드트럭-수정)               | PUT    | `/api/v1/food-trucks/:foodTruckId`                        | 푸드트럭 수정(이름·소개글) |
 | [LOCATION-1](#location-1-자주-가는-장소-목록-조회)            | GET    | `/api/v1/food-trucks/:foodTruckId/locations`              | 자주 가는 장소 목록 조회  |
 | [LOCATION-2](#location-2-자주-가는-장소-추가)               | POST   | `/api/v1/food-trucks/:foodTruckId/locations`              | 자주 가는 장소 추가     |
 | [LOCATION-3](#location-3-자주-가는-장소-삭제)               | DELETE | `/api/v1/food-trucks/:foodTruckId/locations/:locationId`  | 자주 가는 장소 삭제     |
@@ -246,6 +247,7 @@ GET /api/v1/food-trucks/me
 > - `today_session.location_label`은 오늘 영업 위치 이름이며, 아직 위치를 정하지 않았으면 `null`이다.
 > - `today_session.menu_count`는 `STORE-SESSION-1`의 `menu_count`와 같은 규칙이다: 세션이 `preparing`이면 트럭의 **판매 중(`is_active: true`) 메뉴** 개수, `open`·`closed`면 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`) 개수. 없으면 0.
 > - `share_url`은 `FOOD-TRUCK-2`와 같은 규칙으로 만든다: 프론트 origin(`OAUTH_REDIRECT_URI`의 origin) + `/t/{share_slug}`.
+> - `description`은 트럭 소개글이다(`FOOD-TRUCK-2` 등록·`FOOD-TRUCK-3` 수정 때 저장한 값). 없으면 `null`.
 
 **Request Body** 없음
 
@@ -255,6 +257,7 @@ GET /api/v1/food-trucks/me
 {
   "id": 1,
   "name": "타코야끼 달인",
+  "description": "겉바속촉 타코야끼를 굽습니다.",
   "share_url": "https://app.example.com/t/a1b2c3d4e5",
   "today_session": {
     "status": "preparing | open | closed",
@@ -264,12 +267,13 @@ GET /api/v1/food-trucks/me
 }
 ```
 
-오늘 세션이 없을 때:
+오늘 세션이 없을 때(소개글도 없는 예):
 
 ```json
 {
   "id": 1,
   "name": "타코야끼 달인",
+  "description": null,
   "share_url": "https://app.example.com/t/a1b2c3d4e5",
   "today_session": null
 }
@@ -295,6 +299,7 @@ POST /api/v1/food-trucks
 >
 > - 사장님 1명당 푸드트럭은 **1대**다(`food_trucks.owner_id` unique). 이미 등록했으면 409 `CONFLICT`. 같은 사장님이 동시에 등록해도 하나만 만들어지고 나머지는 409다.
 > - `name`은 문자열이며 **앞뒤 공백을 제거한 뒤 1~30자**여야 한다. 제거한 값을 저장하고 응답한다.
+> - `description`(소개글)은 **선택**이다. 문자열이면 **앞뒤 공백을 제거한 뒤 0~200자**여야 하고, 제거한 값을 저장한다. 빈 문자열(공백만 포함)·`null`·생략이면 소개글 없음(`null`)으로 저장한다. 숫자·배열 등 문자열이 아닌 값은 400.
 > - `share_url`은 손님 공유 페이지 주소로, **프론트 origin + `/t/{share_slug}`** 다. 프론트 origin은 환경 변수 `OAUTH_REDIRECT_URI`(프론트 `/login/callback` 주소)의 origin을 쓴다. 예: `OAUTH_REDIRECT_URI=https://app.example.com/login/callback` → `https://app.example.com/t/a1b2c3d4e5`.
 > - `share_slug`는 서버가 만드는 **소문자+숫자 10자** 무작위 값이다(트럭 이름은 쓰지 않는다). 다른 트럭과 겹치면 새 값으로 최대 3번까지 시도하고, 그래도 겹치면 500이다.
 
@@ -302,7 +307,8 @@ POST /api/v1/food-trucks
 
 ```json
 {
-  "name": "타코야끼 달인"
+  "name": "타코야끼 달인",
+  "description": "겉바속촉 타코야끼를 굽습니다."
 }
 ```
 
@@ -312,6 +318,7 @@ POST /api/v1/food-trucks
 {
   "id": 1,
   "name": "타코야끼 달인",
+  "description": "겉바속촉 타코야끼를 굽습니다.",
   "share_url": "https://app.example.com/t/a1b2c3d4e5"
 }
 ```
@@ -320,10 +327,70 @@ POST /api/v1/food-trucks
 
 | HTTP Status | code | 설명 |
 |---|---|---|
-| 400 | `BAD_REQUEST` | `name`이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 빈 문자열이거나 30자 초과 |
+| 400 | `BAD_REQUEST` | `name`이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 빈 문자열이거나 30자 초과. `description`이 문자열·`null`이 아니거나 앞뒤 공백 제거 후 200자 초과 |
 | 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
 | 409 | `CONFLICT` | 이미 등록한 푸드트럭이 있음 (사장님 1명당 1대) |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류, 공유 슬러그 생성 3번 연속 충돌 등) |
+
+---
+
+### FOOD-TRUCK-3. 푸드트럭 수정
+
+```
+PUT /api/v1/food-trucks/:foodTruckId
+```
+
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> 내 푸드트럭의 **이름과 소개글**을 바꾼다.
+>
+> - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`(형식 규칙은 `MENU-3`과 같다: `abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(장소·메뉴·세션 API 와 같은 소유자 확인).
+> - `name`: 필수. 규칙은 `FOOD-TRUCK-2`와 같다(앞뒤 공백 제거 후 1~30자).
+> - `description`: 선택. 규칙은 `FOOD-TRUCK-2`와 같다(문자열이면 앞뒤 공백 제거 후 0~200자, 빈 문자열·`null`이면 `null`로 저장).
+> - **PUT 이므로 `description`을 생략하면 소개글을 지운다**(`null`로 저장). 소개글을 그대로 두려면 기존 값을 다시 보낸다.
+> - `share_slug`(공유 주소 `share_url`)는 바뀌지 않는다. 본문에 `share_slug`·`owner_id` 등 다른 필드를 보내도 무시한다.
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다.
+> - 바꾼 값은 `FOOD-TRUCK-1`, 손님 상세 `CUSTOMER-2`(같은 `share_slug`)에 바로 반영된다. 이미 오픈한 세션의 메뉴 스냅샷과는 관계없다.
+
+**Request Body**
+
+```json
+{
+  "name": "타코야끼 명인",
+  "description": "겉바속촉 타코야끼를 굽습니다."
+}
+```
+
+**Response 200**
+
+응답 모양은 `FOOD-TRUCK-2`와 같다(`today_session` 없음).
+
+```json
+{
+  "id": 1,
+  "name": "타코야끼 명인",
+  "description": "겉바속촉 타코야끼를 굽습니다.",
+  "share_url": "https://app.example.com/t/a1b2c3d4e5"
+}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 푸드트럭 id |
+| `name` | string | 앞뒤 공백을 제거해 저장한 이름 |
+| `description` | string \| null | 앞뒤 공백을 제거해 저장한 소개글. 없으면 `null` |
+| `share_url` | string | 손님 공유 페이지 주소. 수정 전과 같다 |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아니거나, `name`·`description`이 `FOOD-TRUCK-2`와 같은 규칙을 벗어남 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없음 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1118,6 +1185,7 @@ GET /api/v1/customer/food-trucks/:shareSlug
 >   - 오늘 세션이 없거나 `preparing`이면(위치 유무와 관계없이) 트럭의 **판매 중**(`is_active = true`) 메뉴. `id`는 메뉴 id.
 >   - `open`·`closed`면 오픈 때 저장한 **세션 메뉴 스냅샷**. `id`는 세션 메뉴 id, `name`·`price`는 오픈 때 값이다(오픈 뒤 메뉴 이름·가격을 바꿔도 반영되지 않는다).
 >   - `is_sold_out`은 `sold_out_date = 오늘(KST)`이면 `true`. 스냅샷은 연결된 원본 메뉴의 `sold_out_date`로 판정하므로 오픈 뒤 품절 토글(`MENU-6`)이 반영된다. 원본 메뉴가 지워졌으면 `false`.
+> - `description`은 트럭 소개글(`FOOD-TRUCK-2`·`FOOD-TRUCK-3`)이다. 오늘 세션과 관계없이 주며, 없으면 `null`.
 > - 응답에는 사장님 정보·세션 id·내부 날짜를 넣지 않는다. `share_slug`는 요청 경로에 있으므로 응답에 다시 넣지 않는다.
 
 **Path Parameter**
@@ -1145,6 +1213,7 @@ GET /api/v1/customer/food-trucks/:shareSlug
 {
   "id": 1,
   "name": "타코야끼 달인",
+  "description": "겉바속촉 타코야끼를 굽습니다.",
   "status": "preparing",
   "location_label": "행복아파트 정문 앞",
   "open_time": "16:00",
@@ -1168,6 +1237,7 @@ GET /api/v1/customer/food-trucks/:shareSlug
 {
   "id": 1,
   "name": "타코야끼 달인",
+  "description": null,
   "status": null,
   "location_label": null,
   "open_time": null,
@@ -1185,6 +1255,7 @@ GET /api/v1/customer/food-trucks/:shareSlug
 |---|---|---|
 | `id` | integer | 푸드트럭 id |
 | `name` | string | 푸드트럭 이름 |
+| `description` | string \| null | 푸드트럭 소개글. 없으면 `null` |
 | `status` | string \| null | 오늘 영업 상태. `preparing` \| `open` \| `closed`. 오늘 정보가 없으면 `null` |
 | `location_label` | string \| null | 영업 위치 이름. 오늘 정보가 없으면 `null` |
 | `open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았거나 오늘 정보가 없으면 `null` |
@@ -1497,6 +1568,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |
 | STORE-SESSION-2 | `share_url` 예시가 `https://오늘어디서팔아요.kr/tk-달인-오늘` | 프론트 origin + `/t/{share_slug}` | `FOOD-TRUCK-1`·`FOOD-TRUCK-2`의 `share_url`과 같은 공유 페이지 주소 규칙에 맞춤 |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
+| FOOD-TRUCK-3 | 트럭 이름·소개글 수정 API 없음, 트럭에 소개글 필드 없음 | `PUT /api/v1/food-trucks/:foodTruckId`(`name`·`description`) 추가, `FOOD-TRUCK-1~3`·`CUSTOMER-2` 응답에 `description` 추가, 등록(`FOOD-TRUCK-2`)에 선택 `description` 추가 | 원문에 없음. 등록 뒤 이름을 바꿀 방법이 없고, 손님 공유 페이지에 보여 줄 트럭 소개가 필요함 |
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
 | CUSTOMER-2 | 오늘 정보가 없을 때(세션 없음·위치 없음)의 응답이 없음 | 200, `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 `null` | 공유 링크는 영업하지 않는 날에도 열리므로 트럭 이름·메뉴는 보여 준다 |

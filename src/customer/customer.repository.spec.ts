@@ -269,9 +269,9 @@ describe('CustomerRepository', () => {
   }
 
   describe('findFoodTruckByShareSlug', () => {
-    it('share_slug 로 id·name 만 읽는다(owner_id 제외)', async () => {
+    it('share_slug 로 id·name·description 만 읽는다(owner_id 제외)', async () => {
       const { client, calls } = fakeClient({
-        data: { id: '3', name: '타코야끼 달인' },
+        data: { id: '3', name: '타코야끼 달인', description: '겉바속촉' },
         error: null,
       });
 
@@ -279,14 +279,31 @@ describe('CustomerRepository', () => {
         client,
       ).findFoodTruckByShareSlug('a1b2c3d4e5');
 
-      expect(result).toEqual({ id: 3, name: '타코야끼 달인' });
+      expect(result).toEqual({
+        id: 3,
+        name: '타코야끼 달인',
+        description: '겉바속촉',
+      });
       expect(calls).toEqual([
         { method: 'from', args: ['food_trucks'] },
         { method: 'select', args: [DETAIL_FOOD_TRUCK_COLUMNS] },
         { method: 'eq', args: ['share_slug', 'a1b2c3d4e5'] },
         { method: 'maybeSingle', args: [] },
       ]);
-      expect(DETAIL_FOOD_TRUCK_COLUMNS).toBe('id, name');
+      expect(DETAIL_FOOD_TRUCK_COLUMNS).toBe('id, name, description');
+    });
+
+    it('소개글이 없으면 description 은 null', async () => {
+      const { client } = fakeClient({
+        data: { id: 3, name: '타코야끼 달인', description: null },
+        error: null,
+      });
+
+      const result = await new CustomerRepository(
+        client,
+      ).findFoodTruckByShareSlug('a1b2c3d4e5');
+
+      expect(result?.description).toBeNull();
     });
 
     it('없으면 null', async () => {

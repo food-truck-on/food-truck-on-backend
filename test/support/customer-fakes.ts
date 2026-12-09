@@ -95,7 +95,11 @@ export class InMemoryCustomerRepository {
     }
     for (const truck of this.foodTrucks.foodTrucks.values()) {
       if (truck.shareSlug === shareSlug) {
-        return Promise.resolve({ id: truck.id, name: truck.name });
+        return Promise.resolve({
+          id: truck.id,
+          name: truck.name,
+          description: truck.description,
+        });
       }
     }
     return Promise.resolve(null);

@@ -134,6 +134,15 @@ describe('SeedRunner.seed', () => {
     expect(truckRows.map((row) => row.share_slug)).toEqual(
       seedPlan().map(({ key }) => `seed-${key}`),
     );
+    // 소개글도 함께 upsert 한다(시드 데이터 그대로, newbie 는 null).
+    expect(truckRows.map((row) => row.description)).toEqual(
+      seedPlan().map(({ truck }) => truck.description),
+    );
+    expect(truckRows[0]).toMatchObject({
+      name: '타코야끼 달인',
+      description: expect.any(String),
+    });
+    expect(truckRows.at(-1)).toMatchObject({ description: null });
     // 소유자는 방금 upsert 한 시드 사용자 id
     const userIds = new Set(userRows.map((_, index) => 1001 + index));
     for (const row of truckRows) {

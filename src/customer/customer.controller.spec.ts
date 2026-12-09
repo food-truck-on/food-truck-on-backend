@@ -138,6 +138,7 @@ describe('CustomerController', () => {
   const detail: FoodTruckDetailView = {
     id: 3,
     name: '타코야끼 달인',
+    description: '겉바속촉 타코야끼',
     status: 'open',
     locationLabel: '행복아파트 정문 앞',
     openTime: '16:00',
@@ -169,6 +170,7 @@ describe('CustomerController', () => {
     expect(result).toEqual({
       id: 3,
       name: '타코야끼 달인',
+      description: '겉바속촉 타코야끼',
       status: 'open',
       location_label: '행복아파트 정문 앞',
       open_time: '16:00',
@@ -183,6 +185,7 @@ describe('CustomerController', () => {
     });
     expect(Object.keys(result).sort()).toEqual([
       'close_time',
+      'description',
       'distance_m',
       'id',
       'latitude',

@@ -559,6 +559,7 @@ const truck: FoodTruck = {
   id: 3,
   ownerId: 7,
   name: '타코야끼 달인',
+  description: null,
   shareSlug: 'a1b2c3d4e5',
   createdAt: new Date(),
   updatedAt: new Date(),

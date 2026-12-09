@@ -35,6 +35,14 @@ export class FoodTruckDetailResponseDto {
   name: string;
 
   @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '겉바속촉 타코야끼를 굽습니다.',
+    description: '푸드트럭 소개글. 없으면 null',
+  })
+  description: string | null;
+
+  @ApiProperty({
     enum: SESSION_STATUSES,
     nullable: true,
     example: 'preparing',

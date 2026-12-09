@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   Logger,
   NotFoundException,
@@ -10,7 +11,9 @@ import type {
   CreateFoodTruckInput,
   FoodTruck,
   TodaySessionSummary,
+  UpdateFoodTruckInput,
 } from './food-truck.model.js';
+import { FoodTruckOwnershipService } from './food-truck-ownership.service.js';
 import {
   FoodTruckAlreadyExistsError,
   type FoodTrucksRepository,
@@ -25,6 +28,7 @@ function foodTruck(input: CreateFoodTruckInput): FoodTruck {
   return {
     id: 1,
     ...input,
+    description: input.description ?? null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -34,6 +38,8 @@ function setup(repo: {
   findByOwnerId?: FoodTrucksRepository['findByOwnerId'];
   create?: FoodTrucksRepository['create'];
   findTodaySession?: FoodTrucksRepository['findTodaySession'];
+  findById?: FoodTrucksRepository['findById'];
+  update?: FoodTrucksRepository['update'];
 }) {
   const findByOwnerId = vi.fn(repo.findByOwnerId ?? (async () => null));
   const create = vi.fn(
@@ -43,18 +49,24 @@ function setup(repo: {
     repo.findTodaySession ??
       (async (): Promise<TodaySessionSummary | null> => null),
   );
+  const findById = vi.fn(repo.findById ?? (async () => null));
+  const update = vi.fn(repo.update ?? (async () => null));
   const config = new ConfigService({
     OAUTH_REDIRECT_URI: 'https://app.example.com/login/callback',
   }) as ConfigService<EnvironmentVariables, true>;
+  const repository = {
+    findByOwnerId,
+    create,
+    findTodaySession,
+    findById,
+    update,
+  } as unknown as FoodTrucksRepository;
   const service = new FoodTrucksService(
-    {
-      findByOwnerId,
-      create,
-      findTodaySession,
-    } as unknown as FoodTrucksRepository,
+    repository,
     config,
+    new FoodTruckOwnershipService(repository),
   );
-  return { service, findByOwnerId, create, findTodaySession };
+  return { service, findByOwnerId, create, findTodaySession, findById, update };
 }
 
 describe('FoodTrucksService.register', () => {
@@ -77,11 +89,22 @@ describe('FoodTrucksService.register', () => {
     expect(input.ownerId).toBe(7);
     expect(input.name).toBe('타코야끼 달인');
     expect(input.shareSlug).toMatch(/^[a-z0-9]{10}$/);
+    expect(input.description).toBeNull();
     expect(result).toEqual({
       id: 1,
       name: '타코야끼 달인',
+      description: null,
       shareUrl: `https://app.example.com/t/${input.shareSlug}`,
     });
+  });
+
+  it('소개글을 받으면 함께 저장하고 돌려준다', async () => {
+    const { service, create } = setup({});
+
+    const result = await service.register(7, '타코야끼 달인', '겉바속촉');
+
+    expect(create.mock.calls[0][0].description).toBe('겉바속촉');
+    expect(result.description).toBe('겉바속촉');
   });
 
   it('이미 트럭이 있으면 만들지 않고 409', async () => {
@@ -203,6 +226,7 @@ describe('FoodTrucksService.getMine', () => {
     await expect(service.getMine(7, now)).resolves.toEqual({
       id: 3,
       name: '타코야끼 달인',
+      description: null,
       shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
       todaySession: null,
     });
@@ -249,6 +273,100 @@ describe('FoodTrucksService.getMine', () => {
     });
 
     await expect(service.getMine(7, now)).rejects.toBeInstanceOf(
+      InternalServerErrorException,
+    );
+  });
+});
+
+describe('FoodTrucksService.update', () => {
+  const mine: FoodTruck = {
+    ...foodTruck({
+      ownerId: 7,
+      name: '타코야끼 달인',
+      description: '예전 소개',
+      shareSlug: 'a1b2c3d4e5',
+    }),
+    id: 3,
+  };
+  const change: UpdateFoodTruckInput = {
+    name: '새 이름',
+    description: '새 소개',
+  };
+
+  it('내 트럭이면 이름·소개글을 바꾸고, share_url 은 그대로 돌려준다', async () => {
+    const { service, findById, update } = setup({
+      findById: async () => mine,
+      update: async (_id, input) => ({ ...mine, ...input }),
+    });
+
+    const result = await service.update(3, 7, change);
+
+    expect(findById).toHaveBeenCalledWith(3);
+    expect(update).toHaveBeenCalledWith(3, change);
+    expect(result).toEqual({
+      id: 3,
+      name: '새 이름',
+      description: '새 소개',
+      shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
+    });
+  });
+
+  it('description 이 null 이면 null 로 바꾼다', async () => {
+    const { service, update } = setup({
+      findById: async () => mine,
+      update: async (_id, input) => ({ ...mine, ...input }),
+    });
+
+    const result = await service.update(3, 7, {
+      name: '새 이름',
+      description: null,
+    });
+
+    expect(update).toHaveBeenCalledWith(3, {
+      name: '새 이름',
+      description: null,
+    });
+    expect(result.description).toBeNull();
+  });
+
+  it('트럭이 없으면 404 이고 바꾸지 않는다', async () => {
+    const { service, update } = setup({ findById: async () => null });
+
+    await expect(service.update(3, 7, change)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('다른 사장님의 트럭이면 403 이고 바꾸지 않는다', async () => {
+    const { service, update } = setup({ findById: async () => mine });
+
+    await expect(service.update(3, 8, change)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('소유자 확인 뒤 트럭이 지워져 바뀐 행이 없으면 404', async () => {
+    const { service } = setup({
+      findById: async () => mine,
+      update: async () => null,
+    });
+
+    await expect(service.update(3, 7, change)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('저장소 오류(500)는 그대로 전파한다', async () => {
+    const { service } = setup({
+      findById: async () => mine,
+      update: async () => {
+        throw new InternalServerErrorException();
+      },
+    });
+
+    await expect(service.update(3, 7, change)).rejects.toBeInstanceOf(
       InternalServerErrorException,
     );
   });

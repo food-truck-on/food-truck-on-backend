@@ -162,6 +162,57 @@ function seedDocCoordinates(): Map<string, [string, string]> {
   return rows;
 }
 
+/**
+ * docs/SEED.md 3-1 의 소개글 표(`| 키 | 소개글 |` 머리줄 아래)를 읽는다.
+ * 소개글 칸이 `(없음, null)` 표기(null 은 코드 표기)면 null 로 본다.
+ */
+function seedDocDescriptions(): Map<string, string | null> {
+  const doc = readFileSync(join(process.cwd(), 'docs', 'SEED.md'), 'utf8');
+  const lines = doc.split(/\r?\n/);
+  const header = lines.findIndex((line) => line.trim() === '| 키 | 소개글 |');
+  const rows = new Map<string, string | null>();
+  for (const line of lines.slice(header + 2)) {
+    if (!line.startsWith('|')) break;
+    const cells = line.split('|').map((cell) => cell.trim());
+    const key = /^`([a-z]+)`$/.exec(cells[1] ?? '')?.[1];
+    if (key) {
+      rows.set(key, cells[2] === '(없음, `null`)' ? null : cells[2]);
+    }
+  }
+  return rows;
+}
+
+describe('소개글 (food_trucks.description)', () => {
+  it('모든 트럭이 200자 이하 소개글(앞뒤 공백 없음)을 갖고, newbie 만 null 이다', () => {
+    for (const truck of SEED_TRUCKS) {
+      if (truck.key === 'newbie') {
+        expect(truck.description).toBeNull();
+        continue;
+      }
+      expect(typeof truck.description).toBe('string');
+      const description = truck.description as string;
+      expect(description.length).toBeGreaterThan(0);
+      expect(description.length).toBeLessThanOrEqual(200);
+      expect(description).toBe(description.trim());
+    }
+  });
+
+  it('계획(PlannedTruck)에 트럭 소개글이 그대로 실린다', () => {
+    for (const truck of plan()) {
+      const seed = SEED_TRUCKS.find(({ key }) => key === truck.key);
+      expect(truck.truck.description).toBe(seed?.description);
+    }
+  });
+
+  it('docs/SEED.md 3-1 소개글 표와 데이터가 정확히 같다(문서·데이터가 어긋나면 실패)', () => {
+    const doc = seedDocDescriptions();
+    expect([...doc.keys()]).toEqual(SEED_TRUCKS.map(({ key }) => key));
+    for (const truck of SEED_TRUCKS) {
+      expect(doc.get(truck.key)).toBe(truck.description);
+    }
+  });
+});
+
 describe('offsetPoint', () => {
   it.each([
     ['takoyaki', '37.5679475', '126.9784000'],

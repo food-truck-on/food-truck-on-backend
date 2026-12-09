@@ -28,6 +28,9 @@
 | [CUSTOMER-2](#customer-2-내-주변-푸드트럭-상세-조회)           | GET    | `/api/v1/customer/food-trucks/:shareSlug`                 | 내 주변 푸드트럭 상세 조회 |
 | [NOTIFICATION-1](#notification-1-오픈-알림-구독)          | POST   | `/api/v1/customer/food-trucks/:foodTruckId/subscribe`     | 오픈 알림 구독        |
 | [NOTIFICATION-2](#notification-2-주변-트럭-오픈-알림-구독)    | POST   | `/api/v1/customer/notifications/nearby`                   | 주변 트럭 오픈 알림 구독  |
+| [NOTIFICATION-3](#notification-3-오픈-알림-구독-해지)       | DELETE | `/api/v1/customer/food-trucks/:foodTruckId/subscribe`     | 오픈 알림 구독 해지     |
+| [NOTIFICATION-4](#notification-4-웹-푸시-공개키-조회)       | GET    | `/api/v1/customer/notifications/vapid-public-key`         | 웹 푸시 공개키 조회     |
+| [NOTIFICATION-5](#notification-5-주변-트럭-오픈-알림-구독-해지) | DELETE | `/api/v1/customer/notifications/nearby`                   | 주변 트럭 오픈 알림 구독 해지 |
 | [HEALTH-1](#health-1-서버-상태-확인)                       | GET    | `/api/v1/health`                                          | 서버 상태 확인         |
 
 
@@ -1206,7 +1209,23 @@ GET /api/v1/customer/food-trucks/:shareSlug
 
 ## 7. 알림 (Notification)
 
-> Notion에 경로만 있고 요청·응답 상세는 아직 작성되지 않았다.
+> **웹 푸시(VAPID)** 로 손님 브라우저에 트럭 오픈 알림을 보내기 위한 구독 API 다. 이번 단계는 **구독 저장·해지만** 한다. **오픈 알림 발송은 추후**(사장님이 오픈하면 보내는 기능은 다음 단계).
+>
+> - 인증 불필요(`Authorization` 헤더를 보지 않는다. 보내도 무시). 손님은 로그인하지 않으므로 브라우저의 푸시 구독(`endpoint`)이 손님 하나를 대신한다.
+> - 흐름: 브라우저가 [NOTIFICATION-4](#notification-4-웹-푸시-공개키-조회)로 서버 공개키를 받아 `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: public_key })`로 구독을 만들고, `subscription.toJSON()` 결과를 그대로 `subscription`에 넣어 보낸다(`expirationTime` 등 다른 필드는 무시).
+> - **요청 수 제한**: 6장 손님 API 와 **같은 바구니**로 센다(IP 당 1분 `CUSTOMER_RATE_LIMIT_PER_MINUTE`회, 기본 60, `CUSTOMER-1`·`CUSTOMER-2`·`NOTIFICATION-1~5` 합산). 넘으면 `429` `TOO_MANY_REQUESTS` + `Retry-After`(6장과 같은 형식). 실패 응답(400·404·409)도 센다.
+> - 응답 본문·서버 로그에 `endpoint`·키 원문을 남기지 않는다(400 메시지에도 받은 값을 넣지 않는다).
+>
+> **`subscription` 검사 (NOTIFICATION-1·2 공통)**
+>
+> - `subscription`: 필수 객체 `{ endpoint, keys: { p256dh, auth } }`.
+> - `endpoint`: 서버가 나중에 이 주소로 요청을 보내므로(SSRF 방지) 알려진 푸시 서비스 주소만 받는다.
+>   - 1000자 이하, 공백·`\`·ASCII 밖 문자 없음, URL 로 해석되고 `https`, 포트 없음(`:443`도 400), 사용자 정보(`user:pass@`·빈 `@`) 없음.
+>   - 호스트가 `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `web.push.apple.com` 중 하나와 **정확히** 같거나, `*.notify.windows.com`의 **서브도메인**(`evilnotify.windows.com`·`notify.windows.com` 자체는 400). IP 주소·`localhost`·끝에 점(`.`)이 붙은 호스트는 400.
+>   - **표준형만** 받는다: URL 로 정규화한 값이 보낸 문자열과 정확히 같아야 한다(브라우저가 주는 값 그대로). 대문자 스킴·호스트, `https:host`(슬래시 없음), 퍼센트 인코딩 호스트(`fcm%2Egoogleapis.com`), `..` 경로처럼 정규화하면 바뀌는 값은 400.
+> - `keys.p256dh`: base64url(패딩 `=` 없음, `+`·`/` 없음), 디코드하면 65바이트이고 첫 바이트가 `0x04`인 P-256 곡선 위의 점(비압축 공개키). 아니면 400.
+> - `keys.auth`: base64url(패딩 없음), 디코드하면 16바이트.
+> - 정의하지 않은 필드는 무시한다.
 
 ### NOTIFICATION-1. 오픈 알림 구독
 
@@ -1214,7 +1233,47 @@ GET /api/v1/customer/food-trucks/:shareSlug
 POST /api/v1/customer/food-trucks/:foodTruckId/subscribe
 ```
 
-**Request / Response** 미정
+> 인증 불필요
+>
+> - 이 브라우저가 이 트럭의 오픈 알림을 구독한다. `:foodTruckId`는 양의 정수다(`abc`·`0`·`01`·`1e3`은 400).
+> - 같은 `endpoint`의 구독이 이미 있으면 키(`p256dh`·`auth`)를 새 값으로 바꾼다(브라우저가 구독을 갱신한 경우).
+> - 이미 구독한 트럭을 다시 보내면 그대로 204(멱등).
+> - 브라우저(`endpoint`) 하나당 트럭 **100개**까지 구독한다. 이미 100개면 **새 트럭**은 409 `CONFLICT`(이미 구독한 트럭은 다시 보내도 204). 동시 요청이면 상한을 조금 넘을 수 있다.
+> - 트럭이 없으면 404 이고 아무것도 저장하지 않는다.
+
+**Request Body**
+
+```json
+{
+  "subscription": {
+    "endpoint": "https://fcm.googleapis.com/fcm/send/c1KrmpTuRm4:APA91bE...",
+    "expirationTime": null,
+    "keys": {
+      "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+      "auth": "tBHItJI5svbpez7KI4CCXg"
+    }
+  }
+}
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `subscription` | object | O | 브라우저 `PushSubscription.toJSON()` 결과 |
+| `subscription.endpoint` | string | O | 푸시 서비스 주소(위 검사 규칙) |
+| `subscription.keys.p256dh` | string | O | 브라우저 공개키. base64url, 디코드 65바이트, P-256 곡선 위의 비압축 점(`0x04`로 시작) |
+| `subscription.keys.auth` | string | O | 인증 비밀. base64url, 디코드 16바이트 |
+
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아님, `subscription`이 없거나 객체가 아님, `endpoint`·`p256dh`·`auth`가 위 검사 규칙에 맞지 않음 |
+| 404 | `NOT_FOUND` | 그 id 의 푸드트럭이 없음 (`푸드트럭을 찾을 수 없습니다.`) |
+| 409 | `CONFLICT` | 이 브라우저가 이미 트럭 100개를 구독함(새 트럭일 때만). `오픈 알림은 푸드트럭 100개까지 구독할 수 있습니다.` |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(손님 API 와 합산). `Retry-After` 헤더 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1224,7 +1283,148 @@ POST /api/v1/customer/food-trucks/:foodTruckId/subscribe
 POST /api/v1/customer/notifications/nearby
 ```
 
-**Request / Response** 미정
+> 인증 불필요
+>
+> - (`lat`, `lng`)에서 `radius`(m) 안에서 트럭이 오픈하면 알림을 받도록 구독한다.
+> - 브라우저(`endpoint`) 하나당 영역 **하나**다. 다시 보내면 이전 영역을 **교체**한다. 키도 NOTIFICATION-1 처럼 갱신한다.
+> - 트럭 구독(NOTIFICATION-1)과 따로다(서로 지우거나 바꾸지 않는다).
+> - `lat`·`lng`·`radius`는 [CUSTOMER-1](#customer-1-내-주변-푸드트럭-목록-조회)과 같은 범위·메시지를 쓰지만, JSON 본문이라 **숫자(JSON number)** 로 보낸다(`"37.5"` 같은 문자열은 400).
+
+**Request Body**
+
+```json
+{
+  "subscription": {
+    "endpoint": "https://fcm.googleapis.com/fcm/send/c1KrmpTuRm4:APA91bE...",
+    "expirationTime": null,
+    "keys": {
+      "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+      "auth": "tBHItJI5svbpez7KI4CCXg"
+    }
+  },
+  "lat": 37.1234567,
+  "lng": 127.1234567,
+  "radius": 1000
+}
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `subscription` | object | O | NOTIFICATION-1 과 같음 |
+| `lat` | number | O | 영역 중심 위도. `-90`~`90` |
+| `lng` | number | O | 영역 중심 경도. `-180`~`180` |
+| `radius` | integer | X | 반경(m). `100`~`5000` 정수, 기본값 `1000` |
+
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `subscription` 검사 실패(NOTIFICATION-1 과 같음), `lat`·`lng`가 없거나 숫자가 아니거나 범위를 벗어남, `radius`가 `100`~`5000` 정수가 아님 |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(손님 API 와 합산). `Retry-After` 헤더 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
+---
+
+### NOTIFICATION-3. 오픈 알림 구독 해지
+
+```
+DELETE /api/v1/customer/food-trucks/:foodTruckId/subscribe
+```
+
+> 인증 불필요
+>
+> - 이 브라우저(`endpoint`)의 이 트럭 구독만 지운다. 다른 트럭 구독·주변 구독은 그대로다.
+> - 구독이나 트럭이 없어도 204 다(존재 여부를 알려 주지 않는다).
+> - `endpoint`는 구독할 때와 같은 검사를 한다(맞지 않으면 400).
+
+**Request Body**
+
+```json
+{
+  "endpoint": "https://fcm.googleapis.com/fcm/send/c1KrmpTuRm4:APA91bE..."
+}
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `endpoint` | string | O | 구독할 때 보낸 `subscription.endpoint` |
+
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`가 양의 정수가 아님, `endpoint`가 없거나 검사 규칙에 맞지 않음 |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(손님 API 와 합산). `Retry-After` 헤더 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
+---
+
+### NOTIFICATION-4. 웹 푸시 공개키 조회
+
+```
+GET /api/v1/customer/notifications/vapid-public-key
+```
+
+> 인증 불필요
+>
+> - 서버의 VAPID 공개키(환경 변수 `VAPID_PUBLIC_KEY`, base64url)를 돌려준다. 브라우저 `pushManager.subscribe`의 `applicationServerKey`에 넣는다.
+> - 키가 바뀌면 기존 구독으로는 보낼 수 없으므로 서버는 키를 바꾸지 않는 것을 원칙으로 한다.
+
+**Request Body** 없음
+
+**Response 200**
+
+```json
+{
+  "public_key": "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U"
+}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `public_key` | string | VAPID 공개키(base64url, 디코드 65바이트) |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(손님 API 와 합산). `Retry-After` 헤더 |
+
+---
+
+### NOTIFICATION-5. 주변 트럭 오픈 알림 구독 해지
+
+```
+DELETE /api/v1/customer/notifications/nearby
+```
+
+> 인증 불필요
+>
+> - 이 브라우저(`endpoint`)의 주변 구독을 지운다. 트럭 구독(NOTIFICATION-1)은 그대로다.
+> - 구독이 없어도 204 다.
+> - `endpoint`는 구독할 때와 같은 검사를 한다(맞지 않으면 400).
+
+**Request Body**
+
+```json
+{
+  "endpoint": "https://fcm.googleapis.com/fcm/send/c1KrmpTuRm4:APA91bE..."
+}
+```
+
+**Response 204** No Content (본문 없음)
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `endpoint`가 없거나 검사 규칙에 맞지 않음 |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(손님 API 와 합산). `Retry-After` 헤더 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1275,4 +1475,5 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
 | CUSTOMER-2 | 오늘 정보가 없을 때(세션 없음·위치 없음)의 응답이 없음 | 200, `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 `null` | 공유 링크는 영업하지 않는 날에도 열리므로 트럭 이름·메뉴는 보여 준다 |
 | CUSTOMER-1, CUSTOMER-2 | 요청 수 제한 없음 | IP 당 1분 60회(두 API 합산), 넘으면 `429` `TOO_MANY_REQUESTS` + `Retry-After` | 인증 없는 공개 API 라 과도한 호출(크롤링·DB 부하)을 막음 |
+| NOTIFICATION-1~5 | NOTIFICATION-1·2 는 경로만 있고 요청·응답이 없음, 해지·공개키 조회 API 없음 | 요청 형식(`subscription` = 브라우저 `PushSubscription.toJSON()`, 주변은 `lat`·`lng`·`radius`)·204 응답·에러 표 작성, 해지(NOTIFICATION-3·5)·공개키 조회(NOTIFICATION-4) 추가 | 원문에 없음. 웹 푸시(VAPID) 구독에는 서버 공개키가 필요하고, 손님이 알림을 끌 방법이 있어야 함. 오픈 알림 발송은 추후 |
 | 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

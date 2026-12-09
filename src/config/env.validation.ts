@@ -1,3 +1,5 @@
+import { createECDH } from 'node:crypto';
+
 export interface EnvironmentVariables {
   SUPABASE_URL: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
@@ -18,7 +20,7 @@ export interface EnvironmentVariables {
   GOOGLE_CLIENT_SECRET: string;
   /** 인가 코드를 토큰으로 바꿀 때 쓰는 redirect_uri (프론트 `/login/callback` 주소). http·https URL */
   OAUTH_REDIRECT_URI: string;
-  /** 손님 API(`/customer/*`) 요청 수 제한. IP 하나가 1분에 보낼 수 있는 요청 수(nearby·상세 합산). 양의 정수, 기본 60 */
+  /** 손님 API(`/customer/*`) 요청 수 제한. IP 하나가 1분에 보낼 수 있는 요청 수(nearby·상세·알림 구독 합산). 양의 정수, 기본 60 */
   CUSTOMER_RATE_LIMIT_PER_MINUTE: number;
   /**
    * 서버 앞에서 믿을 프록시 수(Express `trust proxy`). 0 이상 정수, 기본 1(Railway 같은 프록시 한 대 뒤).
@@ -26,6 +28,12 @@ export interface EnvironmentVariables {
    * 실제보다 크게 잡으면 손님이 `X-Forwarded-For` 를 꾸며 IP 를 바꿀 수 있다.
    */
   TRUST_PROXY_HOPS: number;
+  /** 웹 푸시 VAPID 공개키. base64url(패딩 없음), 디코드하면 65바이트(P-256 비압축 점). 손님 브라우저에 준다 */
+  VAPID_PUBLIC_KEY: string;
+  /** 웹 푸시 VAPID 개인키. base64url(패딩 없음), 디코드하면 32바이트. 공개키와 짝이어야 한다. 비밀 값 */
+  VAPID_PRIVATE_KEY: string;
+  /** 웹 푸시 VAPID subject(푸시 서비스가 연락할 곳). `mailto:` 주소 또는 https URL */
+  VAPID_SUBJECT: string;
 }
 
 const DEFAULT_PORT = 3000;
@@ -37,6 +45,11 @@ const DEFAULT_TRUST_PROXY_HOPS = 1;
 const JWT_ACCESS_SECRET_MIN_LENGTH = 32;
 /** 단위가 없는 문자열은 jsonwebtoken 이 밀리초로 해석하므로 단위를 반드시 받는다. */
 const EXPIRES_IN_PATTERN = /^[1-9]\d*[smhd]$/;
+/** base64url 문자(패딩 `=` 없음). web-push 가 받는 형식과 같다. */
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+/** web-push 가 요구하는 VAPID 키 길이(디코드 바이트): 공개키는 P-256 비압축 점, 개인키는 스칼라 */
+const VAPID_PUBLIC_KEY_BYTES = 65;
+const VAPID_PRIVATE_KEY_BYTES = 32;
 
 function requireString(config: Record<string, unknown>, key: string): string {
   const value = config[key];
@@ -66,6 +79,85 @@ function parseHttpUrl(config: Record<string, unknown>, key: string): string {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`환경 변수 ${key} 는 http·https URL 이어야 합니다.`);
+  }
+  return value;
+}
+
+/**
+ * base64url 문자열을 디코드해 길이를 확인한다. 오류 메시지에 값(비밀일 수 있음)을 넣지 않는다.
+ */
+function parseBase64UrlKey(
+  config: Record<string, unknown>,
+  key: string,
+  bytes: number,
+): { value: string; decoded: Buffer } {
+  const value = requireString(config, key).trim();
+  if (!BASE64URL_PATTERN.test(value)) {
+    throw new Error(
+      `환경 변수 ${key} 는 base64url(패딩 없음) 문자열이어야 합니다. npx web-push generate-vapid-keys 로 만든 값을 넣으세요.`,
+    );
+  }
+  const decoded = Buffer.from(value, 'base64url');
+  if (decoded.length !== bytes) {
+    throw new Error(
+      `환경 변수 ${key} 는 디코드하면 ${bytes}바이트여야 합니다. npx web-push generate-vapid-keys 로 만든 값을 넣으세요.`,
+    );
+  }
+  return { value, decoded };
+}
+
+/**
+ * VAPID 공개키·개인키. 형식·길이(web-push 와 같은 규칙)에 더해, 개인키로 계산한 공개키가
+ * `VAPID_PUBLIC_KEY` 와 같은지 확인한다(짝이 안 맞으면 푸시 서비스가 발송을 거절한다).
+ */
+function parseVapidKeys(config: Record<string, unknown>): {
+  publicKey: string;
+  privateKey: string;
+} {
+  const publicKey = parseBase64UrlKey(
+    config,
+    'VAPID_PUBLIC_KEY',
+    VAPID_PUBLIC_KEY_BYTES,
+  );
+  const privateKey = parseBase64UrlKey(
+    config,
+    'VAPID_PRIVATE_KEY',
+    VAPID_PRIVATE_KEY_BYTES,
+  );
+  let derived: Buffer;
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privateKey.decoded);
+    derived = ecdh.getPublicKey();
+  } catch {
+    throw new Error(
+      '환경 변수 VAPID_PRIVATE_KEY 가 올바른 P-256 개인키가 아닙니다.',
+    );
+  }
+  if (!derived.equals(publicKey.decoded)) {
+    throw new Error(
+      '환경 변수 VAPID_PUBLIC_KEY 와 VAPID_PRIVATE_KEY 가 한 쌍이 아닙니다. 같은 generate-vapid-keys 결과를 넣으세요.',
+    );
+  }
+  return { publicKey: publicKey.value, privateKey: privateKey.value };
+}
+
+/** VAPID subject: `mailto:` 주소(`@` 포함) 또는 https URL. web-push 는 이 두 형식만 받는다. */
+function parseVapidSubject(config: Record<string, unknown>): string {
+  const value = requireString(config, 'VAPID_SUBJECT').trim();
+  const message =
+    '환경 변수 VAPID_SUBJECT 는 mailto: 주소(예: mailto:admin@example.com) 또는 https URL 이어야 합니다.';
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(message);
+  }
+  const valid =
+    (url.protocol === 'mailto:' && /^[^@\s]+@[^@\s]+$/.test(url.pathname)) ||
+    (url.protocol === 'https:' && url.hostname !== '');
+  if (!valid) {
+    throw new Error(message);
   }
   return value;
 }
@@ -134,6 +226,7 @@ function parseNonNegativeInteger(
 export function validate(
   config: Record<string, unknown>,
 ): EnvironmentVariables & Record<string, unknown> {
+  const vapid = parseVapidKeys(config);
   return {
     ...config,
     SUPABASE_URL: requireString(config, 'SUPABASE_URL'),
@@ -164,5 +257,8 @@ export function validate(
       config.TRUST_PROXY_HOPS,
       DEFAULT_TRUST_PROXY_HOPS,
     ),
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    VAPID_SUBJECT: parseVapidSubject(config),
   };
 }

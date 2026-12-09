@@ -1,5 +1,10 @@
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
+import { generateVAPIDKeys } from 'web-push';
+
+// 웹 푸시 VAPID 키는 테스트를 실행할 때마다 새로 만든다(개인키를 저장소 파일에 두지 않는다).
+// 테스트는 실제 푸시 서비스에 보내지 않는다.
+const vapid = generateVAPIDKeys();
 
 export default defineConfig({
   // Resolves the path aliases declared in tsconfig.json, including the ones
@@ -22,6 +27,9 @@ export default defineConfig({
       GOOGLE_CLIENT_ID: 'test-google-client-id',
       GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
       OAUTH_REDIRECT_URI: 'http://localhost:5173/login/callback',
+      VAPID_PUBLIC_KEY: vapid.publicKey,
+      VAPID_PRIVATE_KEY: vapid.privateKey,
+      VAPID_SUBJECT: 'mailto:test@example.com',
     },
   },
 });

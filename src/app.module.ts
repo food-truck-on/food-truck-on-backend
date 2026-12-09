@@ -8,6 +8,7 @@ import { FoodTrucksModule } from './food-trucks/food-trucks.module.js';
 import { HealthModule } from './health/health.module.js';
 import { LocationsModule } from './locations/locations.module.js';
 import { MenusModule } from './menus/menus.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { SessionsModule } from './sessions/sessions.module.js';
 import { UsersApiModule } from './users/users-api.module.js';
 
@@ -23,6 +24,7 @@ import { UsersApiModule } from './users/users-api.module.js';
     MenusModule,
     SessionsModule,
     CustomerModule,
+    NotificationsModule,
   ],
 })
 export class AppModule {}

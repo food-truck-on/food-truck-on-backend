@@ -6,9 +6,11 @@ import type { EnvironmentVariables } from './config/env.validation.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
-  setupApp(app);
   const config =
     app.get<ConfigService<EnvironmentVariables, true>>(ConfigService);
+  setupApp(app, {
+    trustProxyHops: config.get('TRUST_PROXY_HOPS', { infer: true }),
+  });
   await app.listen(config.get('PORT', { infer: true }));
 }
 await bootstrap();

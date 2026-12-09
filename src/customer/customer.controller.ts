@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Param,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -14,7 +15,9 @@ import {
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
 import { CustomerService } from './customer.service.js';
 import { FoodTruckDetailQueryDto } from './dto/food-truck-detail-query.dto.js';
@@ -22,8 +25,25 @@ import { FoodTruckDetailResponseDto } from './dto/food-truck-detail-response.dto
 import { NearbyFoodTrucksQueryDto } from './dto/nearby-food-trucks-query.dto.js';
 import { NearbyFoodTrucksResponseDto } from './dto/nearby-food-trucks-response.dto.js';
 
-/** 손님 화면 API. 인증이 필요 없다(가드 없음). */
+/** 429 응답 Swagger 표시 (두 엔드포인트 공통) */
+const TOO_MANY_REQUESTS_RESPONSE = {
+  type: ErrorResponseDto,
+  description:
+    '요청 수 제한 초과: IP 당 1분 CUSTOMER_RATE_LIMIT_PER_MINUTE 회(기본 60, nearby·상세 합산). code TOO_MANY_REQUESTS',
+  headers: {
+    'Retry-After': {
+      description: '다시 요청할 수 있을 때까지 남은 초',
+      schema: { type: 'integer' },
+    },
+  },
+} as const;
+
+/**
+ * 손님 화면 API. 인증이 필요 없다(인증 가드 없음).
+ * 공개 API 라 ThrottlerGuard 로 IP 당 요청 수를 제한한다(설정은 CustomerModule).
+ */
 @ApiTags('Customer')
+@UseGuards(ThrottlerGuard)
 @Controller()
 export class CustomerController {
   constructor(private readonly customerService: CustomerService) {}
@@ -46,6 +66,7 @@ export class CustomerController {
     description:
       'lat·lng 가 없거나 10진수가 아니거나 범위를 벗어남, radius 가 100~5000 정수가 아님',
   })
+  @ApiTooManyRequestsResponse(TOO_MANY_REQUESTS_RESPONSE)
   @ApiInternalServerErrorResponse({
     type: ErrorResponseDto,
     description: '서버 내부 오류 (DB 오류 등)',
@@ -99,6 +120,7 @@ export class CustomerController {
     type: ErrorResponseDto,
     description: '그 슬러그의 푸드트럭이 없음(형식이 틀린 슬러그 포함)',
   })
+  @ApiTooManyRequestsResponse(TOO_MANY_REQUESTS_RESPONSE)
   @ApiInternalServerErrorResponse({
     type: ErrorResponseDto,
     description: '서버 내부 오류 (DB 오류 등)',

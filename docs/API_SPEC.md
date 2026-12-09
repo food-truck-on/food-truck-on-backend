@@ -996,6 +996,15 @@ POST /api/v1/sessions/:sessionId/close
 
 ## 6. 손님 화면 (Customer)
 
+> **요청 수 제한**: 손님 API(`CUSTOMER-1`·`CUSTOMER-2`)는 인증 없는 공개 API 라 **IP 당 1분 60회**(환경 변수 `CUSTOMER_RATE_LIMIT_PER_MINUTE`, 기본 60)로 제한한다.
+>
+> - 두 API 를 **합산**해 센다(같은 IP 의 목록·상세 호출이 한 바구니). 실패 응답(400·404)도 센다.
+> - 넘으면 1분 동안 `429` `TOO_MANY_REQUESTS`(`{ "error": { "code": "TOO_MANY_REQUESTS", "message": "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." } }`)로 답하고, `Retry-After` 헤더에 다시 요청할 수 있을 때까지 남은 초를 담는다.
+> - 통과한 응답에는 `X-RateLimit-Limit`(제한 수)·`X-RateLimit-Remaining`(남은 수)·`X-RateLimit-Reset`(창이 끝날 때까지 남은 초) 헤더가 붙는다.
+> - IP 는 프록시(배포 환경) 뒤에서 `X-Forwarded-For` 중 믿는 프록시 수(`TRUST_PROXY_HOPS`, 기본 1)만큼 오른쪽에서 건너뛴 주소다. 손님이 덧붙인 왼쪽 주소는 쓰지 않는다. 프록시 없이 띄우면 `TRUST_PROXY_HOPS=0`으로 둔다(1이면 손님이 보낸 `X-Forwarded-For`를 믿게 된다). 실제 프록시 수보다 크게 잡으면 손님이 `X-Forwarded-For`를 꾸며 제한을 피할 수 있다.
+> - IPv6 는 주소 하나가 아니라 `/64` 대역 단위로 센다(throttler 기본 동작).
+> - 서버 메모리에 센다(서버 한 대 기준). 같은 공인 IP 를 쓰는 손님 여럿은 함께 센다. 사장님 API·헬스 체크는 제한하지 않는다.
+
 ### CUSTOMER-1. 내 주변 푸드트럭 목록 조회
 
 ```
@@ -1085,6 +1094,7 @@ GET /api/v1/customer/food-trucks/nearby
 | HTTP Status | code | 설명 |
 |---|---|---|
 | 400 | `BAD_REQUEST` | `lat`·`lng`가 없거나 10진수가 아니거나 범위를 벗어남, `radius`가 `100`~`5000` 정수가 아님 |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(IP 당 1분 60회, `CUSTOMER-2`와 합산). `Retry-After` 헤더 |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
@@ -1191,6 +1201,7 @@ GET /api/v1/customer/food-trucks/:shareSlug
 |---|---|---|
 | 400 | `BAD_REQUEST` | `lat`·`lng` 중 하나만 보냄, 10진수가 아니거나 범위를 벗어남 |
 | 404 | `NOT_FOUND` | 그 `share_slug`의 푸드트럭이 없음(형식이 틀린 슬러그 포함, 메시지 같음) |
+| 429 | `TOO_MANY_REQUESTS` | 요청 수 제한 초과(IP 당 1분 60회, `CUSTOMER-1`과 합산). `Retry-After` 헤더 |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
@@ -1265,4 +1276,5 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
 | CUSTOMER-2 | 오늘 정보가 없을 때(세션 없음·위치 없음)의 응답이 없음 | 200, `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 `null` | 공유 링크는 영업하지 않는 날에도 열리므로 트럭 이름·메뉴는 보여 준다 |
+| CUSTOMER-1, CUSTOMER-2 | 요청 수 제한 없음 | IP 당 1분 60회(두 API 합산), 넘으면 `429` `TOO_MANY_REQUESTS` + `Retry-After` | 인증 없는 공개 API 라 과도한 호출(크롤링·DB 부하)을 막음 |
 | 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

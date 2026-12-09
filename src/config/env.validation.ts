@@ -18,11 +18,21 @@ export interface EnvironmentVariables {
   GOOGLE_CLIENT_SECRET: string;
   /** 인가 코드를 토큰으로 바꿀 때 쓰는 redirect_uri (프론트 `/login/callback` 주소). http·https URL */
   OAUTH_REDIRECT_URI: string;
+  /** 손님 API(`/customer/*`) 요청 수 제한. IP 하나가 1분에 보낼 수 있는 요청 수(nearby·상세 합산). 양의 정수, 기본 60 */
+  CUSTOMER_RATE_LIMIT_PER_MINUTE: number;
+  /**
+   * 서버 앞에서 믿을 프록시 수(Express `trust proxy`). 0 이상 정수, 기본 1(Railway 같은 프록시 한 대 뒤).
+   * 이 수만큼 `X-Forwarded-For` 오른쪽 주소를 건너뛰어 손님 IP 를 정한다. 0 이면 헤더를 무시하고 소켓 주소를 쓴다.
+   * 실제보다 크게 잡으면 손님이 `X-Forwarded-For` 를 꾸며 IP 를 바꿀 수 있다.
+   */
+  TRUST_PROXY_HOPS: number;
 }
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_JWT_ACCESS_EXPIRES_IN = '1h';
 const DEFAULT_REFRESH_TOKEN_TTL_DAYS = 14;
+const DEFAULT_CUSTOMER_RATE_LIMIT_PER_MINUTE = 60;
+const DEFAULT_TRUST_PROXY_HOPS = 1;
 /** HS256 키는 해시 출력(256bit) 이상이어야 무차별 대입에 버틴다. */
 const JWT_ACCESS_SECRET_MIN_LENGTH = 32;
 /** 단위가 없는 문자열은 jsonwebtoken 이 밀리초로 해석하므로 단위를 반드시 받는다. */
@@ -102,6 +112,25 @@ function parsePositiveInteger(
   return parsed;
 }
 
+function parseNonNegativeInteger(
+  key: string,
+  value: unknown,
+  defaultValue: number,
+): number {
+  if (value === undefined || value === '') {
+    return defaultValue;
+  }
+  const parsed = typeof value === 'string' ? Number(value.trim()) : value;
+  if (
+    typeof parsed !== 'number' ||
+    !Number.isSafeInteger(parsed) ||
+    parsed < 0
+  ) {
+    throw new Error(`환경 변수 ${key} 는 0 이상의 정수여야 합니다.`);
+  }
+  return parsed;
+}
+
 export function validate(
   config: Record<string, unknown>,
 ): EnvironmentVariables & Record<string, unknown> {
@@ -125,5 +154,15 @@ export function validate(
     GOOGLE_CLIENT_ID: requireString(config, 'GOOGLE_CLIENT_ID'),
     GOOGLE_CLIENT_SECRET: requireString(config, 'GOOGLE_CLIENT_SECRET'),
     OAUTH_REDIRECT_URI: parseHttpUrl(config, 'OAUTH_REDIRECT_URI'),
+    CUSTOMER_RATE_LIMIT_PER_MINUTE: parsePositiveInteger(
+      'CUSTOMER_RATE_LIMIT_PER_MINUTE',
+      config.CUSTOMER_RATE_LIMIT_PER_MINUTE,
+      DEFAULT_CUSTOMER_RATE_LIMIT_PER_MINUTE,
+    ),
+    TRUST_PROXY_HOPS: parseNonNegativeInteger(
+      'TRUST_PROXY_HOPS',
+      config.TRUST_PROXY_HOPS,
+      DEFAULT_TRUST_PROXY_HOPS,
+    ),
   };
 }

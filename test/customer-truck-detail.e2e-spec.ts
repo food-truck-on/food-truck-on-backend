@@ -615,6 +615,7 @@ describe('Customer truck detail (e2e)', () => {
       '200',
       '400',
       '404',
+      '429',
       '500',
     ]);
     const params = (

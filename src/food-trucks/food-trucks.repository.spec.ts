@@ -12,21 +12,36 @@ interface Call {
   args: unknown[];
 }
 
-/** supabase-js 쿼리 빌더를 흉내 낸다. 호출을 기록하고, await 하면 정해 둔 결과를 돌려준다. */
-function fakeClient(result: { data: unknown; error: unknown }) {
+interface FakeResult {
+  data: unknown;
+  error: unknown;
+  count?: number | null;
+}
+
+/**
+ * supabase-js 쿼리 빌더를 흉내 낸다. 호출을 기록하고, await 하면 정해 둔 결과를 돌려준다.
+ * 결과를 여러 개 주면 `from()` 호출 순서대로 하나씩 쓴다(모자라면 마지막 결과를 다시 쓴다).
+ */
+function fakeClient(...results: FakeResult[]) {
   const calls: Call[] = [];
-  const builder = Promise.resolve(result) as Promise<unknown> &
-    Record<string, unknown>;
-  for (const method of ['select', 'insert', 'eq', 'maybeSingle', 'single']) {
-    builder[method] = (...args: unknown[]) => {
-      calls.push({ method, args });
-      return builder;
-    };
+  let fromCount = 0;
+  function builderFor(result: FakeResult) {
+    const builder = Promise.resolve(result) as Promise<unknown> &
+      Record<string, unknown>;
+    for (const method of ['select', 'insert', 'eq', 'maybeSingle', 'single']) {
+      builder[method] = (...args: unknown[]) => {
+        calls.push({ method, args });
+        return builder;
+      };
+    }
+    return builder;
   }
   const client = {
     from: (table: string) => {
       calls.push({ method: 'from', args: [table] });
-      return builder;
+      const result = results[Math.min(fromCount, results.length - 1)];
+      fromCount += 1;
+      return builderFor(result);
     },
   } as unknown as SupabaseClient;
   return { client, calls };
@@ -142,11 +157,11 @@ describe('FoodTrucksRepository', () => {
     ['숫자로 바꿀 수 없는 문자열', [{ count: 'abc' }], 0],
     ['음수', [{ count: -1 }], 0],
   ])(
-    'findTodaySession 은 session_menus(count) 가 %s 이면 menuCount %i',
+    'findTodaySession 은 open·closed 세션의 session_menus(count) 가 %s 이면 menuCount %i',
     async (_label, sessionMenus, expected) => {
       const { client } = fakeClient({
         data: {
-          status: 'preparing',
+          status: 'closed',
           location_label: null,
           session_menus: sessionMenus,
         },
@@ -159,12 +174,114 @@ describe('FoodTrucksRepository', () => {
       );
 
       expect(session).toEqual({
-        status: 'preparing',
+        status: 'closed',
         locationLabel: null,
         menuCount: expected,
       });
     },
   );
+
+  it('findTodaySession 은 preparing 세션이면 스냅샷 대신 트럭의 판매 중 메뉴 수를 센다', async () => {
+    const { client, calls } = fakeClient(
+      {
+        data: {
+          status: 'preparing',
+          location_label: null,
+          session_menus: [{ count: 9 }],
+        },
+        error: null,
+      },
+      { data: null, error: null, count: 2 },
+    );
+
+    const session = await new FoodTrucksRepository(client).findTodaySession(
+      1,
+      '2026-12-08',
+    );
+
+    expect(session).toEqual({
+      status: 'preparing',
+      locationLabel: null,
+      menuCount: 2,
+    });
+    expect(calls.filter((c) => c.method === 'from')).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+      { method: 'from', args: ['menus'] },
+    ]);
+    expect(calls).toContainEqual({
+      method: 'select',
+      args: ['id', { count: 'exact', head: true }],
+    });
+    expect(calls).toContainEqual({ method: 'eq', args: ['is_active', true] });
+    expect(
+      calls.filter((c) => c.method === 'eq' && c.args[0] === 'food_truck_id'),
+    ).toEqual([
+      { method: 'eq', args: ['food_truck_id', 1] },
+      { method: 'eq', args: ['food_truck_id', 1] },
+    ]);
+  });
+
+  it.each<[string, number | null]>([
+    ['null', null],
+    ['음수', -1],
+  ])(
+    'findTodaySession 은 preparing 세션의 판매 중 메뉴 count 가 %s 이면 0',
+    async (_label, count) => {
+      const { client } = fakeClient(
+        {
+          data: {
+            status: 'preparing',
+            location_label: '행복아파트 정문 앞',
+            session_menus: [],
+          },
+          error: null,
+        },
+        { data: null, error: null, count },
+      );
+
+      const session = await new FoodTrucksRepository(client).findTodaySession(
+        1,
+        '2026-12-08',
+      );
+
+      expect(session?.menuCount).toBe(0);
+    },
+  );
+
+  it('findTodaySession 은 open·closed 세션이면 menus 를 세지 않는다', async () => {
+    const { client, calls } = fakeClient({
+      data: { status: 'open', location_label: null, session_menus: [] },
+      error: null,
+    });
+
+    await new FoodTrucksRepository(client).findTodaySession(1, '2026-12-08');
+
+    expect(calls.filter((c) => c.method === 'from')).toEqual([
+      { method: 'from', args: ['store_sessions'] },
+    ]);
+  });
+
+  it('findTodaySession 은 판매 중 메뉴 수를 세다 DB 오류가 나면 원문 없이 500', async () => {
+    const { client } = fakeClient(
+      {
+        data: { status: 'preparing', location_label: null, session_menus: [] },
+        error: null,
+      },
+      {
+        data: null,
+        error: { message: 'menus broken (secret detail)', code: '42P01' },
+      },
+    );
+
+    const error = await new FoodTrucksRepository(client)
+      .findTodaySession(1, '2026-12-08')
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+  });
 
   it('findTodaySession 은 세션이 없으면 null', async () => {
     const { client } = fakeClient({ data: null, error: null });

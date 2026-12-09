@@ -1,0 +1,210 @@
+import {
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
+import type {
+  CreateStoreSessionInput,
+  SessionMenu,
+  StoreSession,
+  StoreSessionStatus,
+} from './session.model.js';
+
+const TABLE = 'store_sessions';
+const SESSION_MENUS_TABLE = 'session_menus';
+
+/** PostgreSQL unique_violation */
+const UNIQUE_VIOLATION = '23505';
+/** 마이그레이션에서 이름을 지정한 (food_truck_id, session_date) unique 제약 */
+export const SESSION_DATE_UNIQUE_CONSTRAINT =
+  'store_sessions_food_truck_id_session_date_key';
+
+/**
+ * `store_sessions` 테이블 행 (snake_case).
+ * latitude·longitude 는 numeric(10, 7) 이라 PostgREST 가 문자열로 줄 수도 있다.
+ */
+export interface StoreSessionRow {
+  id: number;
+  food_truck_id: number;
+  session_date: string;
+  status: StoreSessionStatus;
+  location_id: number | null;
+  location_label: string | null;
+  latitude: number | string | null;
+  longitude: number | string | null;
+  open_time: string | null;
+  close_time: string | null;
+  opened_at: string | null;
+  closed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `session_menus` 테이블 행 (snake_case) */
+export interface SessionMenuRow {
+  id: number;
+  session_id: number;
+  menu_id: number | null;
+  name: string;
+  price: number;
+  created_at: string;
+}
+
+interface SupabaseErrorLike {
+  message: string;
+  code?: string;
+  details?: string | null;
+}
+
+/**
+ * 같은 트럭·같은 날짜의 세션이 이미 있어 생성(INSERT)이 거절됨.
+ * 동시 생성 경쟁에서 생긴다. 호출자가 다시 조회한다. DB 오류 원문은 담지 않는다.
+ */
+export class SessionAlreadyExistsError extends Error {
+  constructor() {
+    super('이미 오늘의 영업 세션이 있습니다.');
+    this.name = 'SessionAlreadyExistsError';
+  }
+}
+
+function toNullableNumber(value: number | string | null): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+function toNullableDate(value: string | null): Date | null {
+  return value ? new Date(value) : null;
+}
+
+export function toStoreSession(row: StoreSessionRow): StoreSession {
+  return {
+    id: Number(row.id),
+    foodTruckId: Number(row.food_truck_id),
+    sessionDate: row.session_date,
+    status: row.status,
+    locationId: toNullableNumber(row.location_id),
+    locationLabel: row.location_label ?? null,
+    latitude: toNullableNumber(row.latitude),
+    longitude: toNullableNumber(row.longitude),
+    openTime: row.open_time ?? null,
+    closeTime: row.close_time ?? null,
+    openedAt: toNullableDate(row.opened_at),
+    closedAt: toNullableDate(row.closed_at),
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
+
+export function toSessionMenu(row: SessionMenuRow): SessionMenu {
+  return {
+    id: Number(row.id),
+    sessionId: Number(row.session_id),
+    menuId: toNullableNumber(row.menu_id),
+    name: row.name,
+    price: Number(row.price),
+    createdAt: new Date(row.created_at),
+  };
+}
+
+function mentions(error: SupabaseErrorLike, constraint: string): boolean {
+  return (
+    error.message.includes(constraint) ||
+    (error.details ?? '').includes(constraint)
+  );
+}
+
+/**
+ * `store_sessions`·`session_menus` 테이블을 다룬다.
+ * Supabase 오류 원문은 로그로만 남기고 500 으로 바꾼다.
+ */
+@Injectable()
+export class SessionsRepository {
+  private readonly logger = new Logger(SessionsRepository.name);
+
+  constructor(
+    @Inject(SUPABASE_CLIENT) private readonly client: SupabaseClient,
+  ) {}
+
+  /** id 로 세션을 찾는다. 없으면 null. 세션 소유자 확인(SessionOwnershipService)에 쓴다. */
+  async findById(id: number): Promise<StoreSession | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findById', error);
+    }
+    return data ? toStoreSession(data as StoreSessionRow) : null;
+  }
+
+  /** 트럭의 `date`(KST `YYYY-MM-DD`) 세션. 없으면 null. (트럭·날짜는 unique) */
+  async findByFoodTruckAndDate(
+    foodTruckId: number,
+    date: string,
+  ): Promise<StoreSession | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('food_truck_id', foodTruckId)
+      .eq('session_date', date)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findByFoodTruckAndDate', error);
+    }
+    return data ? toStoreSession(data as StoreSessionRow) : null;
+  }
+
+  /**
+   * `preparing` 상태의 새 세션을 만든다.
+   * 같은 트럭·날짜의 세션이 이미 있으면(23505, 제약 이름으로 판별) SessionAlreadyExistsError.
+   */
+  async create(input: CreateStoreSessionInput): Promise<StoreSession> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .insert({
+        food_truck_id: input.foodTruckId,
+        session_date: input.sessionDate,
+        status: 'preparing',
+      })
+      .select('*')
+      .single();
+    if (error) {
+      if (
+        error.code === UNIQUE_VIOLATION &&
+        mentions(error, SESSION_DATE_UNIQUE_CONSTRAINT)
+      ) {
+        this.logger.warn('store_sessions.create: 이미 있는 (트럭, 날짜) 세션');
+        throw new SessionAlreadyExistsError();
+      }
+      throw this.fail('create', error);
+    }
+    return toStoreSession(data as StoreSessionRow);
+  }
+
+  /** 세션 메뉴 스냅샷 목록. id 오름차순. 없으면 빈 배열. */
+  async listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
+    const { data, error } = await this.client
+      .from(SESSION_MENUS_TABLE)
+      .select('*')
+      .eq('session_id', sessionId)
+      .order('id', { ascending: true });
+    if (error) {
+      throw this.fail('listSessionMenus', error, SESSION_MENUS_TABLE);
+    }
+    return ((data ?? []) as SessionMenuRow[]).map(toSessionMenu);
+  }
+
+  private fail(
+    operation: string,
+    error: SupabaseErrorLike,
+    table: string = TABLE,
+  ): InternalServerErrorException {
+    this.logger.error(
+      `${table}.${operation} 실패: code=${error.code ?? '-'} message=${error.message}`,
+    );
+    return new InternalServerErrorException();
+  }
+}

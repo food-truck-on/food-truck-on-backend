@@ -15,7 +15,8 @@ import type {
 
 const TABLE = 'food_trucks';
 const SESSIONS_TABLE = 'store_sessions';
-/** 오늘 세션 요약 조회 컬럼. 세션 메뉴 개수는 임베드 집계로 한 번에 가져온다. */
+const MENUS_TABLE = 'menus';
+/** 오늘 세션 요약 조회 컬럼. 세션 메뉴 스냅샷 개수는 임베드 집계로 함께 가져온다. */
 const TODAY_SESSION_COLUMNS = 'status, location_label, session_menus(count)';
 
 /** `food_trucks` 테이블 행 (snake_case) */
@@ -77,15 +78,20 @@ export function toFoodTruck(row: FoodTruckRow): FoodTruck {
   };
 }
 
+/** 숫자로 바꿀 수 없거나 음수인 개수는 0 으로 본다. */
+function toCount(value: unknown): number {
+  const count = Number(value ?? 0);
+  return Number.isFinite(count) && count >= 0 ? count : 0;
+}
+
+/** 요약 행을 바꾼다. `menuCount` 는 세션 메뉴 스냅샷 개수다(준비 중 세션은 호출자가 바꾼다). */
 export function toTodaySessionSummary(
   row: TodaySessionRow,
 ): TodaySessionSummary {
-  const count = Number(row.session_menus?.[0]?.count ?? 0);
   return {
     status: row.status,
     locationLabel: row.location_label ?? null,
-    // 숫자로 바꿀 수 없거나 음수인 값은 0 으로 본다.
-    menuCount: Number.isFinite(count) && count >= 0 ? count : 0,
+    menuCount: toCount(row.session_menus?.[0]?.count),
   };
 }
 
@@ -132,7 +138,12 @@ export class FoodTrucksRepository {
 
   /**
    * 트럭의 `date`(KST `YYYY-MM-DD`) 영업 세션 요약. 세션이 없으면 null.
-   * 상태·위치 이름·세션 메뉴 개수를 한 번의 쿼리로 가져온다.
+   * 메뉴 수는 STORE-SESSION-1 과 같은 규칙이다.
+   * - `preparing`: 트럭의 판매 중(`is_active = true`) 메뉴 수 (`menus` 를 한 번 더 센다)
+   * - `open`·`closed`: 세션 메뉴 스냅샷(`session_menus`) 수 (세션 조회와 한 번에 가져온다)
+   *
+   * `menus` 테이블을 직접 세는 이유: MenusModule 이 FoodTrucksModule 을 import 하므로
+   * 여기서 MenusRepository 를 쓰면 모듈이 서로를 참조하게 된다.
    */
   async findTodaySession(
     foodTruckId: number,
@@ -147,9 +158,30 @@ export class FoodTrucksRepository {
     if (error) {
       throw this.fail('findTodaySession', error);
     }
-    return data
-      ? toTodaySessionSummary(data as unknown as TodaySessionRow)
-      : null;
+    if (!data) {
+      return null;
+    }
+    const summary = toTodaySessionSummary(data as unknown as TodaySessionRow);
+    if (summary.status !== 'preparing') {
+      return summary;
+    }
+    return {
+      ...summary,
+      menuCount: await this.countActiveMenus(foodTruckId),
+    };
+  }
+
+  /** 트럭의 판매 중 메뉴 수. 행은 가져오지 않고 개수만 센다. */
+  private async countActiveMenus(foodTruckId: number): Promise<number> {
+    const { count, error } = await this.client
+      .from(MENUS_TABLE)
+      .select('id', { count: 'exact', head: true })
+      .eq('food_truck_id', foodTruckId)
+      .eq('is_active', true);
+    if (error) {
+      throw this.fail('countActiveMenus', error);
+    }
+    return toCount(count);
   }
 
   /**

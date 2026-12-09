@@ -62,6 +62,23 @@ export class MenusRepository {
     return ((data ?? []) as MenuRow[]).map(toMenu);
   }
 
+  /**
+   * 트럭의 판매 중(`is_active = true`) 메뉴만. 등록 순(id 오름차순). 없으면 빈 배열.
+   * 준비 중 영업 세션의 메뉴 목록(STORE-SESSION-1)에 쓴다.
+   */
+  async findActiveByFoodTruck(foodTruckId: number): Promise<Menu[]> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('food_truck_id', foodTruckId)
+      .eq('is_active', true)
+      .order('id', { ascending: true });
+    if (error) {
+      throw this.fail('findActiveByFoodTruck', error);
+    }
+    return ((data ?? []) as MenuRow[]).map(toMenu);
+  }
+
   /** 새 메뉴는 품절 아님(`sold_out_date` null)·판매 중(`is_active` 기본값 true)으로 만든다. */
   async create(input: CreateMenuInput): Promise<Menu> {
     const { data, error } = await this.client

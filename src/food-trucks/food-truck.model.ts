@@ -22,6 +22,6 @@ export interface TodaySessionSummary {
   status: StoreSessionStatus;
   /** 위치를 아직 정하지 않았으면 null */
   locationLabel: string | null;
-  /** 세션 메뉴 스냅샷(`session_menus`) 개수 */
+  /** `preparing` 이면 트럭의 판매 중(`is_active`) 메뉴 수, `open`·`closed` 면 세션 메뉴 스냅샷(`session_menus`) 수 */
   menuCount: number;
 }

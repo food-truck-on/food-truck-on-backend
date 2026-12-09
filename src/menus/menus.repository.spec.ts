@@ -109,6 +109,41 @@ describe('MenusRepository', () => {
     ).resolves.toEqual([]);
   });
 
+  it('findActiveByFoodTruck 은 트럭의 판매 중 메뉴만 id 오름차순으로 조회한다', async () => {
+    const { client, calls } = fakeClient({
+      data: [row, { ...row, id: 2 }],
+      error: null,
+    });
+
+    const menus = await new MenusRepository(client).findActiveByFoodTruck(3);
+
+    expect(menus.map((menu) => menu.id)).toEqual([1, 2]);
+    expect(menus[0]).toEqual(
+      expect.objectContaining({ foodTruckId: 3, isActive: true }),
+    );
+    expect(calls).toContainEqual({ method: 'from', args: ['menus'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['is_active', true] });
+    expect(calls).toContainEqual({
+      method: 'order',
+      args: ['id', { ascending: true }],
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])(
+    'findActiveByFoodTruck 은 결과가 %s 이면 빈 배열',
+    async (_label, data) => {
+      const { client } = fakeClient({ data, error: null });
+
+      await expect(
+        new MenusRepository(client).findActiveByFoodTruck(3),
+      ).resolves.toEqual([]);
+    },
+  );
+
   it('create 는 트럭 id·이름·가격만 snake_case 로 넣고 저장된 행을 돌려준다', async () => {
     const { client, calls } = fakeClient({ data: row, error: null });
 
@@ -337,6 +372,7 @@ describe('MenusRepository', () => {
 
   it.each<[string, (repo: MenusRepository) => Promise<unknown>]>([
     ['findByFoodTruck', (repo) => repo.findByFoodTruck(3)],
+    ['findActiveByFoodTruck', (repo) => repo.findActiveByFoodTruck(3)],
     [
       'create',
       (repo) => repo.create({ foodTruckId: 3, name: '메뉴', price: 1000 }),

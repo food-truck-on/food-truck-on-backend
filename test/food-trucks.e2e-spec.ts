@@ -8,12 +8,14 @@ import {
   type OAuthClients,
 } from '../src/auth/oauth/oauth-provider.client.js';
 import { FoodTrucksRepository } from '../src/food-trucks/food-trucks.repository.js';
+import { MenusRepository } from '../src/menus/menus.repository.js';
 import { UsersRepository } from '../src/users/users.repository.js';
 import {
   FakeOAuthClient,
   InMemoryUsersRepository,
 } from './support/auth-fakes.js';
 import { InMemoryFoodTrucksRepository } from './support/food-truck-fakes.js';
+import { InMemoryMenusRepository } from './support/menu-fakes.js';
 
 const badRequestBody = {
   error: { code: 'BAD_REQUEST', message: expect.any(String) },
@@ -23,6 +25,7 @@ describe('FoodTrucks (e2e)', () => {
   let app: INestApplication;
   let users: InMemoryUsersRepository;
   let foodTrucks: InMemoryFoodTrucksRepository;
+  let menus: InMemoryMenusRepository;
   const oauth = {
     kakao: new FakeOAuthClient(),
     google: new FakeOAuthClient(),
@@ -58,6 +61,9 @@ describe('FoodTrucks (e2e)', () => {
   beforeAll(async () => {
     users = new InMemoryUsersRepository();
     foodTrucks = new InMemoryFoodTrucksRepository();
+    menus = new InMemoryMenusRepository();
+    // 실제 저장소처럼 preparing 세션의 메뉴 수를 판매 중 메뉴 수로 센다.
+    foodTrucks.linkMenus(menus);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -65,6 +71,8 @@ describe('FoodTrucks (e2e)', () => {
       .useValue(users)
       .overrideProvider(FoodTrucksRepository)
       .useValue(foodTrucks)
+      .overrideProvider(MenusRepository)
+      .useValue(menus)
       .overrideProvider(OAUTH_CLIENTS)
       .useValue(oauth)
       .compile();
@@ -81,6 +89,7 @@ describe('FoodTrucks (e2e)', () => {
   beforeEach(() => {
     users.users.clear();
     foodTrucks.clear();
+    menus.clear();
     for (const client of Object.values(oauth)) {
       client.profiles.clear();
       client.failWithServerError = false;
@@ -292,6 +301,59 @@ describe('FoodTrucks (e2e)', () => {
         menu_count: 0,
       });
     });
+
+    it('preparing 세션의 menu_count 는 트럭의 판매 중 메뉴 수다(비활성 제외)', async () => {
+      const { bearer, id } = await loginWithTruck();
+      await menus.create({
+        foodTruckId: id,
+        name: '타코야끼 8알',
+        price: 5000,
+      });
+      await menus.create({
+        foodTruckId: id,
+        name: '치즈 타코야끼',
+        price: 6000,
+      });
+      const off = await menus.create({
+        foodTruckId: id,
+        name: '판매 중지',
+        price: 1000,
+      });
+      menus.set(off.id, { isActive: false });
+      foodTrucks.addSession(id, today, {
+        status: 'preparing',
+        locationLabel: null,
+        // 스냅샷 수(준비 중에는 쓰지 않는다)
+        menuCount: 9,
+      });
+
+      const res = await getMine(bearer);
+
+      expect(res.status).toBe(200);
+      expect(res.body.today_session).toEqual({
+        status: 'preparing',
+        location_label: null,
+        menu_count: 2,
+      });
+    });
+
+    it.each<['open' | 'closed']>([['open'], ['closed']])(
+      '%s 세션의 menu_count 는 지금 메뉴가 아니라 세션 메뉴 스냅샷 수다',
+      async (status) => {
+        const { bearer, id } = await loginWithTruck();
+        await menus.create({ foodTruckId: id, name: '지금 메뉴', price: 5000 });
+        foodTrucks.addSession(id, today, {
+          status,
+          locationLabel: '행복아파트 정문 앞',
+          menuCount: 3,
+        });
+
+        const res = await getMine(bearer);
+
+        expect(res.status).toBe(200);
+        expect(res.body.today_session.menu_count).toBe(3);
+      },
+    );
 
     it('어제(KST) 세션만 있으면 today_session 은 null', async () => {
       const { bearer, id } = await loginWithTruck();

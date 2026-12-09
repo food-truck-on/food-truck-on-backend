@@ -18,6 +18,15 @@ export class InMemoryMenusRepository {
     );
   }
 
+  findActiveByFoodTruck(foodTruckId: number): Promise<Menu[]> {
+    return Promise.resolve(
+      [...this.menus.values()]
+        .filter((menu) => menu.foodTruckId === foodTruckId && menu.isActive)
+        .sort((a, b) => a.id - b.id)
+        .map((menu) => ({ ...menu })),
+    );
+  }
+
   create(input: CreateMenuInput): Promise<Menu> {
     const now = new Date();
     const menu: Menu = {

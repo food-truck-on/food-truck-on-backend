@@ -19,24 +19,12 @@ import {
 } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
+import { TOO_MANY_REQUESTS_RESPONSE } from './customer-rate-limit.js';
 import { CustomerService } from './customer.service.js';
 import { FoodTruckDetailQueryDto } from './dto/food-truck-detail-query.dto.js';
 import { FoodTruckDetailResponseDto } from './dto/food-truck-detail-response.dto.js';
 import { NearbyFoodTrucksQueryDto } from './dto/nearby-food-trucks-query.dto.js';
 import { NearbyFoodTrucksResponseDto } from './dto/nearby-food-trucks-response.dto.js';
-
-/** 429 응답 Swagger 표시 (두 엔드포인트 공통) */
-const TOO_MANY_REQUESTS_RESPONSE = {
-  type: ErrorResponseDto,
-  description:
-    '요청 수 제한 초과: IP 당 1분 CUSTOMER_RATE_LIMIT_PER_MINUTE 회(기본 60, nearby·상세 합산). code TOO_MANY_REQUESTS',
-  headers: {
-    'Retry-After': {
-      description: '다시 요청할 수 있을 때까지 남은 초',
-      schema: { type: 'integer' },
-    },
-  },
-} as const;
 
 /**
  * 손님 화면 API. 인증이 필요 없다(인증 가드 없음).

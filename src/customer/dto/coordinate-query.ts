@@ -16,6 +16,33 @@ export function toQueryNumber(pattern: RegExp) {
     typeof value === 'string' && pattern.test(value) ? Number(value) : value;
 }
 
+export const LATITUDE_MIN = -90;
+export const LATITUDE_MAX = 90;
+export const LONGITUDE_MIN = -180;
+export const LONGITUDE_MAX = 180;
+
+/** `lat` 숫자·범위 검사(쿼리·본문 공통) */
+function latitudeChecks(): PropertyDecorator {
+  return applyDecorators(
+    IsNumber(FINITE_NUMBER, { message: 'lat 은 숫자여야 합니다.' }),
+    Min(LATITUDE_MIN, { message: `lat 은 ${LATITUDE_MIN} 이상이어야 합니다.` }),
+    Max(LATITUDE_MAX, { message: `lat 은 ${LATITUDE_MAX} 이하여야 합니다.` }),
+  );
+}
+
+/** `lng` 숫자·범위 검사(쿼리·본문 공통) */
+function longitudeChecks(): PropertyDecorator {
+  return applyDecorators(
+    IsNumber(FINITE_NUMBER, { message: 'lng 는 숫자여야 합니다.' }),
+    Min(LONGITUDE_MIN, {
+      message: `lng 는 ${LONGITUDE_MIN} 이상이어야 합니다.`,
+    }),
+    Max(LONGITUDE_MAX, {
+      message: `lng 는 ${LONGITUDE_MAX} 이하여야 합니다.`,
+    }),
+  );
+}
+
 /**
  * 손님 화면 쿼리 `lat`(위도) 검사: 10진 소수 문자열 → 숫자, 유한한 수, -90~90.
  * CUSTOMER-1·2 가 같은 규칙을 쓴다. 필수 여부(IsOptional·ValidateIf)와 Swagger 표시는 DTO 가 정한다.
@@ -23,9 +50,7 @@ export function toQueryNumber(pattern: RegExp) {
 export function LatitudeQuery(): PropertyDecorator {
   return applyDecorators(
     Transform(toQueryNumber(DECIMAL_PATTERN)),
-    IsNumber(FINITE_NUMBER, { message: 'lat 은 숫자여야 합니다.' }),
-    Min(-90, { message: 'lat 은 -90 이상이어야 합니다.' }),
-    Max(90, { message: 'lat 은 90 이하여야 합니다.' }),
+    latitudeChecks(),
   );
 }
 
@@ -33,8 +58,19 @@ export function LatitudeQuery(): PropertyDecorator {
 export function LongitudeQuery(): PropertyDecorator {
   return applyDecorators(
     Transform(toQueryNumber(DECIMAL_PATTERN)),
-    IsNumber(FINITE_NUMBER, { message: 'lng 는 숫자여야 합니다.' }),
-    Min(-180, { message: 'lng 는 -180 이상이어야 합니다.' }),
-    Max(180, { message: 'lng 는 180 이하여야 합니다.' }),
+    longitudeChecks(),
   );
+}
+
+/**
+ * JSON 본문 `lat`(위도) 검사: JSON 숫자만(문자열 `"37.5"` 는 400), 유한한 수, -90~90.
+ * 쿼리용과 범위·메시지가 같다(NOTIFICATION-2). 본문은 이미 JSON 숫자라 문자열 변환을 하지 않는다.
+ */
+export function LatitudeBody(): PropertyDecorator {
+  return latitudeChecks();
+}
+
+/** JSON 본문 `lng`(경도) 검사: JSON 숫자만, 유한한 수, -180~180. 쿼리용과 범위·메시지가 같다. */
+export function LongitudeBody(): PropertyDecorator {
+  return longitudeChecks();
 }

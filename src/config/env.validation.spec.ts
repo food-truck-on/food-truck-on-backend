@@ -1,6 +1,9 @@
+import { generateVAPIDKeys } from 'web-push';
 import { validate } from './env.validation.js';
 
 describe('validate (환경 변수 검증)', () => {
+  // VAPID 키는 실행할 때마다 새로 만든다(개인키를 저장소에 두지 않는다).
+  const vapid = generateVAPIDKeys();
   const base = {
     SUPABASE_URL: 'http://localhost:54321',
     SUPABASE_SERVICE_ROLE_KEY: 'dummy-key',
@@ -10,6 +13,9 @@ describe('validate (환경 변수 검증)', () => {
     GOOGLE_CLIENT_ID: 'dummy-google-client-id',
     GOOGLE_CLIENT_SECRET: 'dummy-google-client-secret',
     OAUTH_REDIRECT_URI: 'http://localhost:5173/login/callback',
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    VAPID_SUBJECT: 'mailto:admin@example.com',
   };
 
   it('필수 값이 있으면 통과하고 선택 값의 기본값을 채운다', () => {
@@ -38,6 +44,9 @@ describe('validate (환경 변수 검증)', () => {
     'GOOGLE_CLIENT_ID',
     'GOOGLE_CLIENT_SECRET',
     'OAUTH_REDIRECT_URI',
+    'VAPID_PUBLIC_KEY',
+    'VAPID_PRIVATE_KEY',
+    'VAPID_SUBJECT',
   ])('%s 가 없으면 에러를 던진다', (key) => {
     const config: Record<string, unknown> = { ...base };
     delete config[key];
@@ -188,4 +197,100 @@ describe('validate (환경 변수 검증)', () => {
       );
     },
   );
+
+  describe('VAPID', () => {
+    it('web-push 로 만든 키 쌍과 subject 를 그대로 담는다', () => {
+      const result = validate({ ...base });
+
+      expect(result.VAPID_PUBLIC_KEY).toBe(vapid.publicKey);
+      expect(result.VAPID_PRIVATE_KEY).toBe(vapid.privateKey);
+      expect(result.VAPID_SUBJECT).toBe('mailto:admin@example.com');
+    });
+
+    it('앞뒤 공백은 지운다', () => {
+      const result = validate({
+        ...base,
+        VAPID_PUBLIC_KEY: ` ${vapid.publicKey} `,
+        VAPID_PRIVATE_KEY: `${vapid.privateKey}\n`,
+      });
+
+      expect(result.VAPID_PUBLIC_KEY).toBe(vapid.publicKey);
+      expect(result.VAPID_PRIVATE_KEY).toBe(vapid.privateKey);
+    });
+
+    it.each([
+      ['패딩(=)', (key: string) => `${key}=`],
+      ['base64 문자(+)', (key: string) => `+${key.slice(1)}`],
+      ['base64 문자(/)', (key: string) => `/${key.slice(1)}`],
+      ['한 글자 모자람(64바이트)', (key: string) => key.slice(0, -2)],
+      ['한 바이트 많음(66바이트)', (key: string) => `${key}AA`],
+    ])('VAPID_PUBLIC_KEY 가 %s 면 에러를 던진다', (_label, mutate) => {
+      expect(() =>
+        validate({ ...base, VAPID_PUBLIC_KEY: mutate(vapid.publicKey) }),
+      ).toThrow('VAPID_PUBLIC_KEY');
+    });
+
+    it.each([
+      ['패딩(=)', (key: string) => `${key}=`],
+      ['짧음(31바이트)', (key: string) => key.slice(0, -2)],
+      ['김(33바이트)', (key: string) => `${key}AA`],
+    ])('VAPID_PRIVATE_KEY 가 %s 면 에러를 던진다', (_label, mutate) => {
+      expect(() =>
+        validate({ ...base, VAPID_PRIVATE_KEY: mutate(vapid.privateKey) }),
+      ).toThrow('VAPID_PRIVATE_KEY');
+    });
+
+    it('개인키가 0 이면(곡선 위 키가 아님) 에러를 던진다', () => {
+      expect(() =>
+        validate({
+          ...base,
+          VAPID_PRIVATE_KEY: Buffer.alloc(32).toString('base64url'),
+        }),
+      ).toThrow('VAPID_PRIVATE_KEY');
+    });
+
+    it('공개키와 개인키가 한 쌍이 아니면 에러를 던진다', () => {
+      const other = generateVAPIDKeys();
+
+      expect(() =>
+        validate({ ...base, VAPID_PRIVATE_KEY: other.privateKey }),
+      ).toThrow('한 쌍이 아닙니다');
+    });
+
+    it('오류 메시지에 키 값을 담지 않는다', () => {
+      const badPrivate = `${vapid.privateKey}AA`;
+      let message = '';
+      try {
+        validate({ ...base, VAPID_PRIVATE_KEY: badPrivate });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toContain('VAPID_PRIVATE_KEY');
+      expect(message).not.toContain(vapid.privateKey);
+    });
+
+    it.each([
+      'mailto:admin@example.com',
+      'https://food-truck-on.example',
+      'https://food-truck-on.example/contact',
+    ])('VAPID_SUBJECT 는 %s 를 받는다', (subject) => {
+      expect(validate({ ...base, VAPID_SUBJECT: subject }).VAPID_SUBJECT).toBe(
+        subject,
+      );
+    });
+
+    it.each([
+      'admin@example.com',
+      'mailto:',
+      'mailto:admin',
+      'http://food-truck-on.example',
+      'ftp://food-truck-on.example',
+      'not a url',
+    ])('VAPID_SUBJECT 가 %s 면 에러를 던진다', (subject) => {
+      expect(() => validate({ ...base, VAPID_SUBJECT: subject })).toThrow(
+        'VAPID_SUBJECT',
+      );
+    });
+  });
 });

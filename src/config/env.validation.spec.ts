@@ -296,6 +296,73 @@ describe('validate (환경 변수 검증)', () => {
     });
   });
 
+  describe('SWAGGER_ENABLED', () => {
+    it.each([
+      ['없으면', undefined],
+      ['빈 값이면', ''],
+      ['공백뿐이면', '   '],
+    ])('%s false 로 받는다(기본 닫힘)', (_label, value) => {
+      expect(
+        validate({ ...base, SWAGGER_ENABLED: value }).SWAGGER_ENABLED,
+      ).toBe(false);
+    });
+
+    it.each([
+      ['true', true],
+      ['false', false],
+      [' true ', true],
+      [' false ', false],
+    ])('%j 면 %s 로 받는다', (value, expected) => {
+      expect(
+        validate({ ...base, SWAGGER_ENABLED: value }).SWAGGER_ENABLED,
+      ).toBe(expected);
+    });
+
+    it.each(['TRUE', 'True', '1', '0', 'yes', 'on', 'enabled'])(
+      '%j 면 에러를 던진다',
+      (value) => {
+        expect(() => validate({ ...base, SWAGGER_ENABLED: value })).toThrow(
+          'SWAGGER_ENABLED 는 true 또는 false',
+        );
+      },
+    );
+  });
+
+  describe('NEARBY_SUBSCRIPTION_RETENTION_DAYS', () => {
+    it.each([
+      ['없으면', undefined],
+      ['빈 값이면', ''],
+    ])('%s 기본값 90 으로 받는다', (_label, value) => {
+      expect(
+        validate({ ...base, NEARBY_SUBSCRIPTION_RETENTION_DAYS: value })
+          .NEARBY_SUBSCRIPTION_RETENTION_DAYS,
+      ).toBe(90);
+    });
+
+    it.each([
+      ['1', 1],
+      [' 30 ', 30],
+      ['90', 90],
+      ['3650', 3650],
+    ])('%j 면 %i 로 받는다', (value, expected) => {
+      expect(
+        validate({ ...base, NEARBY_SUBSCRIPTION_RETENTION_DAYS: value })
+          .NEARBY_SUBSCRIPTION_RETENTION_DAYS,
+      ).toBe(expected);
+    });
+
+    it.each(['0', '-1', '1.5', 'abc', '3651', '   '])(
+      '%j 면 에러를 던진다',
+      (value) => {
+        expect(() =>
+          validate({ ...base, NEARBY_SUBSCRIPTION_RETENTION_DAYS: value }),
+        ).toThrow(
+          'NEARBY_SUBSCRIPTION_RETENTION_DAYS 는 1~3650 사이의 정수여야 합니다.',
+        );
+      },
+    );
+  });
+
   describe('CORS_ORIGINS', () => {
     it('출처 하나를 배열로 담는다', () => {
       expect(validate({ ...base }).CORS_ORIGINS).toEqual([

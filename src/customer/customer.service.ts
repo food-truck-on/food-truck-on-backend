@@ -76,6 +76,8 @@ export interface FoodTruckDetailMenuView {
 export interface FoodTruckDetailView {
   id: number;
   name: string;
+  /** 소개글. 없으면 null */
+  description: string | null;
   status: StoreSessionStatus | null;
   locationLabel: string | null;
   openTime: string | null;
@@ -175,6 +177,7 @@ export class CustomerService {
     return {
       id: foodTruck.id,
       name: foodTruck.name,
+      description: foodTruck.description,
       ...this.todayInfo(session, location),
       menus: await this.detailMenus(foodTruck.id, session, now),
     };
@@ -184,7 +187,7 @@ export class CustomerService {
   private todayInfo(
     session: CustomerTodaySession | null,
     location: GeoPoint | null,
-  ): Omit<FoodTruckDetailView, 'id' | 'name' | 'menus'> {
+  ): Omit<FoodTruckDetailView, 'id' | 'name' | 'description' | 'menus'> {
     if (!session || session.latitude === null || session.longitude === null) {
       return {
         status: null,

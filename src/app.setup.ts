@@ -17,6 +17,12 @@ export interface SetupAppOptions {
    * main.ts 는 환경 변수 값을, CORS e2e 는 시험할 값을 넘긴다(다른 e2e 는 넘기지 않는다).
    */
   corsOrigins?: string[];
+  /**
+   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)·YAML 문서(`/api/docs-yaml`)를 열지 여부(`SWAGGER_ENABLED`). 기본 false(닫힘).
+   * main.ts 는 환경 변수 값을, Swagger 문서를 확인하는 e2e 는 true 를 넘긴다.
+   * 꺼져 있어도 컨트롤러·DTO 의 Swagger 데코레이터는 그대로 두고 문서만 만들지 않는다.
+   */
+  swaggerEnabled?: boolean;
 }
 
 /**
@@ -49,7 +55,7 @@ function toTrustProxySetting(hops: number): number | false {
 }
 
 /**
- * 전역 prefix·검증 파이프·예외 필터·Swagger 를 적용한다. main.ts 와 e2e 테스트가 같이 쓴다.
+ * 전역 prefix·검증 파이프·예외 필터를 적용하고, `swaggerEnabled` 가 true 일 때만 Swagger 문서를 연다. main.ts 와 e2e 테스트가 같이 쓴다.
  * `trustProxyHops` 를 주면 Express `trust proxy` 도 설정한다(요청 수 제한이 `req.ip` 로 손님을 구분한다).
  * `corsOrigins` 를 주면 그 출처에만 CORS 헤더를 붙인다(목록에 없는 출처는 헤더 없이 응답해 브라우저가 막는다).
  */
@@ -79,6 +85,13 @@ export function setupApp(
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new HttpExceptionFilter());
 
+  if (options.swaggerEnabled === true) {
+    setupSwagger(app);
+  }
+}
+
+/** Swagger UI 를 `SWAGGER_PATH` 에, JSON 문서를 `${SWAGGER_PATH}-json` 에, YAML 문서를 `${SWAGGER_PATH}-yaml` 에 연다. */
+function setupSwagger(app: INestApplication): void {
   const swaggerConfig = new DocumentBuilder()
     .setTitle('푸드트럭-온 API')
     .setDescription('푸드트럭-온 백엔드 API 문서')

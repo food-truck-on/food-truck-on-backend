@@ -11,6 +11,7 @@ import type {
   FoodTruck,
   StoreSessionStatus,
   TodaySessionSummary,
+  UpdateFoodTruckInput,
 } from './food-truck.model.js';
 
 const TABLE = 'food_trucks';
@@ -24,6 +25,8 @@ export interface FoodTruckRow {
   id: number;
   owner_id: number;
   name: string;
+  /** 소개글. 없으면 null (20261210000000 마이그레이션) */
+  description: string | null;
   share_slug: string;
   created_at: string;
   updated_at: string;
@@ -72,6 +75,7 @@ export function toFoodTruck(row: FoodTruckRow): FoodTruck {
     id: Number(row.id),
     ownerId: Number(row.owner_id),
     name: row.name,
+    description: row.description ?? null,
     shareSlug: row.share_slug,
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
@@ -195,6 +199,7 @@ export class FoodTrucksRepository {
       .insert({
         owner_id: input.ownerId,
         name: input.name,
+        description: input.description ?? null,
         share_slug: input.shareSlug,
       })
       .select('*')
@@ -213,6 +218,26 @@ export class FoodTrucksRepository {
       throw this.fail('create', error);
     }
     return toFoodTruck(data as FoodTruckRow);
+  }
+
+  /**
+   * 이름·소개글을 바꾼다(FOOD-TRUCK-3). share_slug·owner_id 는 바꾸지 않는다.
+   * 바꾼 트럭을 돌려주고, 트럭이 없으면(소유자 확인 뒤 지워짐) null.
+   */
+  async update(
+    id: number,
+    input: UpdateFoodTruckInput,
+  ): Promise<FoodTruck | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ name: input.name, description: input.description })
+      .eq('id', id)
+      .select('*');
+    if (error) {
+      throw this.fail('update', error);
+    }
+    const [row] = (data ?? []) as FoodTruckRow[];
+    return row ? toFoodTruck(row) : null;
   }
 
   private fail(

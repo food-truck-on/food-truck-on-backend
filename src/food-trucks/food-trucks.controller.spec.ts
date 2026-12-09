@@ -26,6 +26,7 @@ describe('FoodTrucksController', () => {
     const register = vi.fn(async () => ({
       id: 1,
       name: '타코야끼 달인',
+      description: null,
       shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
     }));
     const controller = new FoodTrucksController({
@@ -37,9 +38,92 @@ describe('FoodTrucksController', () => {
     ).resolves.toEqual({
       id: 1,
       name: '타코야끼 달인',
+      description: null,
       share_url: 'https://app.example.com/t/a1b2c3d4e5',
     });
-    expect(register).toHaveBeenCalledWith(5, '타코야끼 달인');
+    // description 을 보내지 않으면 null 로 넘긴다.
+    expect(register).toHaveBeenCalledWith(5, '타코야끼 달인', null);
+  });
+
+  it('register 는 description 을 넘긴다', async () => {
+    const register = vi.fn(async () => ({
+      id: 1,
+      name: '타코야끼 달인',
+      description: '겉바속촉',
+      shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
+    }));
+    const controller = new FoodTrucksController({
+      register,
+    } as unknown as FoodTrucksService);
+
+    const result = await controller.register(user, {
+      name: '타코야끼 달인',
+      description: '겉바속촉',
+    });
+
+    expect(register).toHaveBeenCalledWith(5, '타코야끼 달인', '겉바속촉');
+    expect(result.description).toBe('겉바속촉');
+  });
+
+  describe('update', () => {
+    const updated = {
+      id: 3,
+      name: '새 이름',
+      description: '새 소개',
+      shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
+    };
+
+    it('경로 id·현재 사용자 id·본문으로 수정하고 snake_case 로 답한다', async () => {
+      const update = vi.fn(async () => updated);
+      const controller = new FoodTrucksController({
+        update,
+      } as unknown as FoodTrucksService);
+
+      await expect(
+        controller.update(user, 3, { name: '새 이름', description: '새 소개' }),
+      ).resolves.toEqual({
+        id: 3,
+        name: '새 이름',
+        description: '새 소개',
+        share_url: 'https://app.example.com/t/a1b2c3d4e5',
+      });
+      expect(update).toHaveBeenCalledWith(3, 5, {
+        name: '새 이름',
+        description: '새 소개',
+      });
+    });
+
+    it('description 을 생략하면 null 로 넘긴다(PUT: 소개글 지움)', async () => {
+      const update = vi.fn(async () => ({ ...updated, description: null }));
+      const controller = new FoodTrucksController({
+        update,
+      } as unknown as FoodTrucksService);
+
+      await controller.update(user, 3, { name: '새 이름' });
+
+      expect(update).toHaveBeenCalledWith(3, 5, {
+        name: '새 이름',
+        description: null,
+      });
+    });
+
+    it('PUT :foodTruckId 이고 JwtAuthGuard 를 쓰며 200 으로 답한다', () => {
+      const handler = Object.getOwnPropertyDescriptor(
+        FoodTrucksController.prototype,
+        'update',
+      )?.value as object;
+
+      expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':foodTruckId');
+      expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(
+        RequestMethod.PUT,
+      );
+      expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([
+        JwtAuthGuard,
+      ]);
+      expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(
+        HttpStatus.OK,
+      );
+    });
   });
 
   it('register 는 JwtAuthGuard 를 쓰고 201 로 답한다', () => {
@@ -60,6 +144,7 @@ describe('FoodTrucksController', () => {
     const base = {
       id: 1,
       name: '타코야끼 달인',
+      description: '겉바속촉',
       shareUrl: 'https://app.example.com/t/a1b2c3d4e5',
     };
 
@@ -79,6 +164,7 @@ describe('FoodTrucksController', () => {
       await expect(controller.getMine(user)).resolves.toEqual({
         id: 1,
         name: '타코야끼 달인',
+        description: '겉바속촉',
         share_url: 'https://app.example.com/t/a1b2c3d4e5',
         today_session: {
           status: 'open',
@@ -97,6 +183,7 @@ describe('FoodTrucksController', () => {
       await expect(controller.getMine(user)).resolves.toEqual({
         id: 1,
         name: '타코야끼 달인',
+        description: '겉바속촉',
         share_url: 'https://app.example.com/t/a1b2c3d4e5',
         today_session: null,
       });

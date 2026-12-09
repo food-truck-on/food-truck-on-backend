@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -12,21 +13,37 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiInternalServerErrorResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { PositiveIntParam } from '../common/decorators/positive-int-param.decorator.js';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
 import type { User } from '../users/user.model.js';
 import { CreateFoodTruckRequestDto } from './dto/create-food-truck-request.dto.js';
 import { FoodTruckResponseDto } from './dto/food-truck-response.dto.js';
 import { MyFoodTruckResponseDto } from './dto/my-food-truck-response.dto.js';
-import { FoodTrucksService } from './food-trucks.service.js';
+import { UpdateFoodTruckRequestDto } from './dto/update-food-truck-request.dto.js';
+import {
+  FoodTrucksService,
+  type RegisteredFoodTruck,
+} from './food-trucks.service.js';
+
+function toResponse(foodTruck: RegisteredFoodTruck): FoodTruckResponseDto {
+  return {
+    id: foodTruck.id,
+    name: foodTruck.name,
+    description: foodTruck.description,
+    share_url: foodTruck.shareUrl,
+  };
+}
 
 @ApiTags('FoodTrucks')
 @Controller('food-trucks')
@@ -62,6 +79,7 @@ export class FoodTrucksController {
     return {
       id: mine.id,
       name: mine.name,
+      description: mine.description,
       share_url: mine.shareUrl,
       today_session: mine.todaySession
         ? {
@@ -80,13 +98,13 @@ export class FoodTrucksController {
   @ApiOperation({
     summary: '푸드트럭 등록 (FOOD-TRUCK-2)',
     description:
-      '현재 사장님의 푸드트럭을 등록한다. 사장님 1명당 1대만 등록할 수 있다. name 은 앞뒤 공백을 제거한 뒤 1~30자. share_url 은 프론트 origin + /t/{share_slug}.',
+      '현재 사장님의 푸드트럭을 등록한다. 사장님 1명당 1대만 등록할 수 있다. name 은 앞뒤 공백을 제거한 뒤 1~30자. description(선택)은 앞뒤 공백을 제거한 뒤 0~200자이며 빈 문자열·null·생략이면 null 로 저장한다. share_url 은 프론트 origin + /t/{share_slug}.',
   })
   @ApiCreatedResponse({ type: FoodTruckResponseDto, description: '등록 완료' })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'name 이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 비어 있거나 30자 초과',
+      'name 이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 비어 있거나 30자 초과. description 이 문자열·null 이 아니거나 앞뒤 공백 제거 후 200자 초과',
   })
   @ApiUnauthorizedResponse({
     type: ErrorResponseDto,
@@ -107,11 +125,57 @@ export class FoodTrucksController {
     const registered = await this.foodTrucksService.register(
       user.id,
       body.name,
+      body.description ?? null,
     );
-    return {
-      id: registered.id,
-      name: registered.name,
-      share_url: registered.shareUrl,
-    };
+    return toResponse(registered);
+  }
+
+  @Put(':foodTruckId')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '푸드트럭 이름·소개글 수정 (FOOD-TRUCK-3)',
+    description:
+      '내 푸드트럭의 name·description 을 바꾼다. 규칙은 등록(FOOD-TRUCK-2)과 같다. PUT 이므로 description 을 생략하면 null(소개글 없음)로 저장한다. share_url(공유 주소)은 바뀌지 않는다.',
+  })
+  @ApiParam({
+    name: 'foodTruckId',
+    schema: { type: 'integer', minimum: 1 },
+    description: '푸드트럭 id (양의 정수)',
+  })
+  @ApiOkResponse({ type: FoodTruckResponseDto, description: '수정 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      'foodTruckId 가 양의 정수가 아니거나, name·description 이 등록과 같은 규칙을 벗어남',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효',
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: '다른 사장님의 푸드트럭',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '푸드트럭이 없음',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
+  async update(
+    @CurrentUser() user: User,
+    @PositiveIntParam('foodTruckId')
+    foodTruckId: number,
+    @Body() body: UpdateFoodTruckRequestDto,
+  ): Promise<FoodTruckResponseDto> {
+    const updated = await this.foodTrucksService.update(foodTruckId, user.id, {
+      name: body.name,
+      description: body.description ?? null,
+    });
+    return toResponse(updated);
   }
 }

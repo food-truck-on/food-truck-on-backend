@@ -9,7 +9,7 @@
 
 | 브랜치 | 역할 | 분기 원천 | 합치는 곳 |
 |---|---|---|---|
-| `main` | 배포(Railway) 기준 | - | - |
+| `main` | 배포(Render) 기준 | - | - |
 | `develop` | 기능 통합 | `main` | `main` (배포 PR) |
 | `<type>/<기능명>` | 작업 브랜치 | `develop` | `develop` |
 

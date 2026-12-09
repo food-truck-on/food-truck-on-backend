@@ -244,7 +244,11 @@ describe('CustomerService.findByShareSlug', () => {
   const TODAY = '2026-12-09';
   const YESTERDAY = '2026-12-08';
   const SLUG = 'a1b2c3d4e5';
-  const TRUCK: CustomerFoodTruck = { id: 3, name: '타코야끼 달인' };
+  const TRUCK: CustomerFoodTruck = {
+    id: 3,
+    name: '타코야끼 달인',
+    description: '겉바속촉 타코야끼',
+  };
   /** 트럭 영업 위치. 요청 위치는 여기서 정북으로 떨어뜨린다. */
   const PLACE = { latitude: 37.1234567, longitude: 127.1234567 };
 
@@ -412,6 +416,7 @@ describe('CustomerService.findByShareSlug', () => {
     expect(result).toEqual({
       id: TRUCK.id,
       name: TRUCK.name,
+      description: TRUCK.description,
       ...NULL_TODAY,
       menus: ACTIVE_VIEW,
     });
@@ -439,6 +444,7 @@ describe('CustomerService.findByShareSlug', () => {
     expect(result).toEqual({
       id: TRUCK.id,
       name: TRUCK.name,
+      description: TRUCK.description,
       ...NULL_TODAY,
       menus: ACTIVE_VIEW,
     });
@@ -455,6 +461,7 @@ describe('CustomerService.findByShareSlug', () => {
     expect(result).toEqual({
       id: TRUCK.id,
       name: TRUCK.name,
+      description: TRUCK.description,
       status: 'preparing',
       locationLabel: '행복아파트 정문 앞',
       openTime: '16:00',

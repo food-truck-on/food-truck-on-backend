@@ -1,15 +1,19 @@
+import { addDays } from '../../src/common/time/kst.js';
+import type { Menu } from '../../src/menus/menu.model.js';
 import type {
   CreateStoreSessionInput,
   SessionLocationPatch,
   SessionMenu,
-  SessionMenuSnapshotInput,
   StoreSession,
 } from '../../src/sessions/session.model.js';
 import {
+  MenuImportRejectedError,
   SessionAlreadyExistsError,
   SessionLocationNotFoundError,
+  SessionOpenRejectedError,
 } from '../../src/sessions/sessions.repository.js';
 import type { InMemoryLocationsRepository } from './location-fakes.js';
+import type { InMemoryMenusRepository } from './menu-fakes.js';
 
 /** numeric(10, 7) 처럼 소수 7자리로 맞춘다. */
 function toNumeric7(value: number): number {
@@ -22,8 +26,46 @@ function toDbTime(value: string | null): string | null {
 }
 
 /**
+ * 어제 스냅샷 묶음. DB 함수 `import_yesterday_menus` 의 group by 와 같은 규칙:
+ * `menuId` 가 같은 스냅샷은 한 묶음, `menuId` 가 null 인 스냅샷은 각자 한 묶음,
+ * 이름·가격은 묶음의 첫(가장 작은 id) 스냅샷 값, 묶음 순서는 첫 스냅샷 순서.
+ */
+interface SnapshotGroup {
+  menuId: number | null;
+  name: string;
+  price: number;
+  sessionMenuIds: number[];
+}
+
+function groupSnapshots(snapshots: SessionMenu[]): SnapshotGroup[] {
+  const groups: SnapshotGroup[] = [];
+  const byMenuId = new Map<number, SnapshotGroup>();
+  for (const snapshot of [...snapshots].sort((a, b) => a.id - b.id)) {
+    const existing =
+      snapshot.menuId === null ? undefined : byMenuId.get(snapshot.menuId);
+    if (existing) {
+      existing.sessionMenuIds.push(snapshot.id);
+      continue;
+    }
+    const group: SnapshotGroup = {
+      menuId: snapshot.menuId,
+      name: snapshot.name,
+      price: snapshot.price,
+      sessionMenuIds: [snapshot.id],
+    };
+    groups.push(group);
+    if (snapshot.menuId !== null) {
+      byMenuId.set(snapshot.menuId, group);
+    }
+  }
+  return groups;
+}
+
+/**
  * 실제 Supabase 대신 쓰는 메모리 영업 세션 저장소(`store_sessions`·`session_menus`).
  * (food_truck_id, session_date) unique 를 흉내 내고, id 는 DB identity 처럼 다시 쓰지 않는다.
+ * DB 함수(`open_store_session`·`import_yesterday_menus`)는 한 번의 동기 처리로 흉내 낸다
+ * (중간에 다른 요청이 끼지 않음 = 행 잠금·트랜잭션). 메뉴를 다루므로 `linkMenus` 로 메뉴 가짜 저장소를 이어야 한다.
  */
 export class InMemorySessionsRepository {
   readonly sessions = new Map<number, StoreSession>();
@@ -39,25 +81,22 @@ export class InMemorySessionsRepository {
    */
   beforeUpdateLocation: (() => void) | null = null;
   /**
-   * `markOpen` 이 UPDATE 하기 직전에 한 번 부른다. 확인 뒤 다른 요청이
-   * 먼저 오픈한 경쟁을 재현할 때 쓴다.
+   * `openWithSnapshot` 이 DB 함수를 실행하기 직전에 한 번 부른다. 사전 확인 뒤 다른 요청이
+   * 먼저 오픈하거나 메뉴를 판매 중지한 경쟁을 재현할 때 쓴다.
    */
-  beforeMarkOpen: (() => void) | null = null;
-  /** 설정하면 `insertSessionMenus` 가 아무것도 넣지 않고 이 오류로 거절한다(한 번). */
-  insertSessionMenusError: Error | null = null;
+  beforeOpenWithSnapshot: (() => void) | null = null;
   /**
-   * true 면 `insertSessionMenus` 가 행은 넣은 뒤 오류로 거절한다(한 번).
-   * DB 에는 들어갔지만 응답이 실패한 경우(네트워크 등)를 재현한다.
+   * 설정하면 `openWithSnapshot` 이 아무것도 바꾸지 않고 이 오류로 거절한다(한 번).
+   * DB 함수 실패 = 트랜잭션 롤백(상태·스냅샷 그대로)을 재현한다.
    */
-  insertSessionMenusFailAfterInsert = false;
-  /** 설정하면 `deleteSessionMenus` 가 아무것도 지우지 않고 이 오류로 거절한다(한 번). */
-  deleteSessionMenusError: Error | null = null;
+  openWithSnapshotError: Error | null = null;
   /**
-   * true 면 `linkSessionMenus` 가 아무것도 바꾸지 않고 0(행)을 돌려준다(한 번).
-   * 확인 뒤 스냅샷이 지워져 갱신된 행이 없는 경우를 재현한다.
+   * 설정하면 `importYesterdayMenus` 가 아무것도 바꾸지 않고 이 오류로 거절한다(한 번).
+   * DB 함수 실패 = 트랜잭션 롤백(메뉴·스냅샷 그대로)을 재현한다.
    */
-  linkSessionMenusNoRows = false;
+  importYesterdayMenusError: Error | null = null;
   private linkedLocations: InMemoryLocationsRepository | null = null;
+  private linkedMenus: InMemoryMenusRepository | null = null;
   private nextId = 1;
   private nextMenuId = 1;
 
@@ -88,6 +127,11 @@ export class InMemorySessionsRepository {
   /** 장소 가짜 저장소를 이으면 `location_id` FK(없는 장소면 거절)를 흉내 낸다. */
   linkLocations(locations: InMemoryLocationsRepository): void {
     this.linkedLocations = locations;
+  }
+
+  /** 메뉴 가짜 저장소를 잇는다. DB 함수 흉내(오픈 스냅샷·어제 메뉴 가져오기)가 메뉴를 읽고 쓴다. */
+  linkMenus(menus: InMemoryMenusRepository): void {
+    this.linkedMenus = menus;
   }
 
   /** 실제 저장소처럼 `closed` 가 아닌 세션만 갱신한다. 없으면 null. */
@@ -124,27 +168,109 @@ export class InMemorySessionsRepository {
     return Promise.resolve({ ...session });
   }
 
-  /** 실제 저장소처럼 `preparing` 세션만 `open` 으로 바꾼다. 아니면 null(0행). */
-  markOpen(sessionId: number, openedAt: Date): Promise<StoreSession | null> {
-    const hook = this.beforeMarkOpen;
-    this.beforeMarkOpen = null;
+  /**
+   * DB 함수 `open_store_session` 흉내. 한 번에(원자적으로) 처리한다.
+   * 세션 없음·preparing 아님·판매 중 메뉴 없음이면 아무것도 바꾸지 않고 SessionOpenRejectedError.
+   * 아니면 `open`·`openedAt` 으로 바꾸고, 기존 스냅샷을 지운 뒤 판매 중 메뉴(id 순)를 스냅샷으로 넣는다.
+   */
+  openWithSnapshot(sessionId: number, openedAt: Date): Promise<StoreSession> {
+    const hook = this.beforeOpenWithSnapshot;
+    this.beforeOpenWithSnapshot = null;
     hook?.();
-    return Promise.resolve(
-      this.transition(sessionId, 'preparing', {
-        status: 'open',
-        openedAt: new Date(openedAt),
-      }),
+    const failure = this.openWithSnapshotError;
+    this.openWithSnapshotError = null;
+    if (failure) {
+      return Promise.reject(failure);
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return Promise.reject(new SessionOpenRejectedError('SESSION_NOT_FOUND'));
+    }
+    if (session.status !== 'preparing') {
+      return Promise.reject(
+        new SessionOpenRejectedError('SESSION_NOT_PREPARING'),
+      );
+    }
+    const activeMenus = this.menusOf(session.foodTruckId).filter(
+      (menu) => menu.isActive,
     );
+    if (activeMenus.length === 0) {
+      return Promise.reject(
+        new SessionOpenRejectedError('SESSION_MENU_REQUIRED'),
+      );
+    }
+    Object.assign(session, {
+      status: 'open',
+      openedAt: new Date(openedAt),
+      updatedAt: new Date(),
+    });
+    for (const snapshot of this.snapshotsOf(sessionId)) {
+      this.sessionMenus.delete(snapshot.id);
+    }
+    for (const menu of activeMenus) {
+      this.addSessionMenu(sessionId, {
+        menuId: menu.id,
+        name: menu.name,
+        price: menu.price,
+      });
+    }
+    return Promise.resolve({ ...session });
   }
 
-  /** 실제 저장소처럼 `open` 세션만 `preparing`·`openedAt = null` 로 되돌린다. */
-  revertOpen(sessionId: number): Promise<StoreSession | null> {
-    return Promise.resolve(
-      this.transition(sessionId, 'open', {
-        status: 'preparing',
-        openedAt: null,
-      }),
+  /**
+   * DB 함수 `import_yesterday_menus` 흉내. 한 번에(원자적으로) 처리한다.
+   * 세션 없음·preparing 아님이면 아무것도 바꾸지 않고 MenuImportRejectedError.
+   * 어제(같은 트럭, 날짜 - 1) 스냅샷을 묶어 트럭 메뉴면 되살리고(판매 중이면 그대로),
+   * 없으면 스냅샷 이름·가격으로 만들어 어제 스냅샷을 잇는다. 처리한 메뉴를 id 순으로 돌려준다.
+   */
+  importYesterdayMenus(sessionId: number): Promise<Menu[]> {
+    const failure = this.importYesterdayMenusError;
+    this.importYesterdayMenusError = null;
+    if (failure) {
+      return Promise.reject(failure);
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return Promise.reject(new MenuImportRejectedError('SESSION_NOT_FOUND'));
+    }
+    if (session.status !== 'preparing') {
+      return Promise.reject(
+        new MenuImportRejectedError('IMPORT_NOT_PREPARING'),
+      );
+    }
+    const menus = this.requireMenus();
+    const yesterday = this.find(
+      session.foodTruckId,
+      addDays(session.sessionDate, -1),
     );
+    if (!yesterday) {
+      return Promise.resolve([]);
+    }
+    const imported: Menu[] = [];
+    for (const group of groupSnapshots(this.snapshotsOf(yesterday.id))) {
+      const current =
+        group.menuId === null ? undefined : menus.menus.get(group.menuId);
+      if (current && current.foodTruckId === session.foodTruckId) {
+        if (!current.isActive) {
+          menus.set(current.id, { isActive: true, updatedAt: new Date() });
+        }
+        imported.push({ ...(menus.menus.get(current.id) as Menu) });
+        continue;
+      }
+      const created = menus.insert({
+        foodTruckId: session.foodTruckId,
+        name: group.name,
+        price: group.price,
+      });
+      for (const id of group.sessionMenuIds) {
+        const snapshot = this.sessionMenus.get(id);
+        if (snapshot && snapshot.sessionId === yesterday.id) {
+          snapshot.menuId = created.id;
+        }
+      }
+      imported.push({ ...created });
+    }
+    return Promise.resolve(imported.sort((a, b) => a.id - b.id));
   }
 
   /** 실제 저장소처럼 `open` 세션만 `closed` 로 바꾼다. 아니면 null(0행). */
@@ -155,60 +281,6 @@ export class InMemorySessionsRepository {
         closedAt: new Date(closedAt),
       }),
     );
-  }
-
-  /** 한 번의 INSERT 처럼 전부 넣거나(성공) 하나도 넣지 않는다(`insertSessionMenusError`). */
-  insertSessionMenus(
-    sessionId: number,
-    menus: SessionMenuSnapshotInput[],
-  ): Promise<SessionMenu[]> {
-    const failure = this.insertSessionMenusError;
-    this.insertSessionMenusError = null;
-    if (failure) {
-      return Promise.reject(failure);
-    }
-    const inserted = menus.map((menu) => ({
-      ...this.addSessionMenu(sessionId, menu),
-    }));
-    if (this.insertSessionMenusFailAfterInsert) {
-      this.insertSessionMenusFailAfterInsert = false;
-      return Promise.reject(new Error('response lost (secret detail)'));
-    }
-    return Promise.resolve(inserted);
-  }
-
-  /** 세션의 스냅샷을 모두 지운다(`deleteSessionMenusError` 면 지우지 않고 거절). */
-  deleteSessionMenus(sessionId: number): Promise<void> {
-    const failure = this.deleteSessionMenusError;
-    this.deleteSessionMenusError = null;
-    if (failure) {
-      return Promise.reject(failure);
-    }
-    for (const menu of this.snapshotsOf(sessionId)) {
-      this.sessionMenus.delete(menu.id);
-    }
-    return Promise.resolve();
-  }
-
-  /** 실제 저장소처럼 그 세션의 스냅샷 중 `sessionMenuIds` 의 `menuId` 를 바꾸고 바뀐 행 수를 돌려준다. */
-  linkSessionMenus(
-    sessionId: number,
-    sessionMenuIds: number[],
-    menuId: number,
-  ): Promise<number> {
-    if (this.linkSessionMenusNoRows) {
-      this.linkSessionMenusNoRows = false;
-      return Promise.resolve(0);
-    }
-    let count = 0;
-    for (const id of sessionMenuIds) {
-      const snapshot = this.sessionMenus.get(id);
-      if (snapshot && snapshot.sessionId === sessionId) {
-        snapshot.menuId = menuId;
-        count += 1;
-      }
-    }
-    return Promise.resolve(count);
   }
 
   listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
@@ -263,6 +335,22 @@ export class InMemorySessionsRepository {
       .sort((a, b) => a.id - b.id);
   }
 
+  /** 트럭의 메뉴(id 순, 원본 객체) */
+  private menusOf(foodTruckId: number): Menu[] {
+    return [...this.requireMenus().menus.values()]
+      .filter((menu) => menu.foodTruckId === foodTruckId)
+      .sort((a, b) => a.id - b.id);
+  }
+
+  private requireMenus(): InMemoryMenusRepository {
+    if (!this.linkedMenus) {
+      throw new Error(
+        'InMemorySessionsRepository: DB 함수 흉내에는 linkMenus(menus) 가 필요합니다.',
+      );
+    }
+    return this.linkedMenus;
+  }
+
   private transition(
     sessionId: number,
     expected: StoreSession['status'],
@@ -290,10 +378,8 @@ export class InMemorySessionsRepository {
     this.sessionMenus.clear();
     this.beforeCreate = null;
     this.beforeUpdateLocation = null;
-    this.beforeMarkOpen = null;
-    this.insertSessionMenusError = null;
-    this.insertSessionMenusFailAfterInsert = false;
-    this.deleteSessionMenusError = null;
-    this.linkSessionMenusNoRows = false;
+    this.beforeOpenWithSnapshot = null;
+    this.openWithSnapshotError = null;
+    this.importYesterdayMenusError = null;
   }
 }

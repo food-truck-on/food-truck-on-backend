@@ -165,6 +165,7 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     foodTrucks.linkMenus(menus);
     foodTrucks.linkSessions(sessions);
     sessions.linkLocations(locations);
+    sessions.linkMenus(menus);
     menus.linkSessions(sessions);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -332,6 +333,66 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     ]);
   });
 
+  it('어제 스냅샷 menu_id 가 다른 트럭의 메뉴를 가리키면 새 메뉴를 만들고 잇는다(다른 트럭 메뉴는 그대로)', async () => {
+    const { bearer, truckId, sessionId, yesterdayId, first, second } =
+      await readyToImport();
+    const otherBearer = await login('code-2', 'kakao-other');
+    const otherTruck = await request(app.getHttpServer())
+      .post('/api/v1/food-trucks')
+      .set('Authorization', otherBearer)
+      .send({ name: '다른 트럭' })
+      .expect(201);
+    const otherTruckId = otherTruck.body.id as number;
+    const otherMenu = await addMenu(
+      otherTruckId,
+      otherBearer,
+      '다른 트럭 메뉴',
+      9000,
+    );
+    menus.set(otherMenu, { isActive: false });
+    const pointing = sessions
+      .snapshotsOf(yesterdayId)
+      .find((snapshot) => snapshot.menuId === second);
+    if (!pointing) {
+      throw new Error('second 메뉴 스냅샷이 없음');
+    }
+    pointing.menuId = otherMenu;
+
+    const res = await importYesterday(sessionId, bearer).expect(200);
+
+    const created = res.body.menus[1]?.id as number;
+    expect(created).toBeGreaterThan(otherMenu);
+    expect(res.body).toEqual({
+      imported_count: 2,
+      menus: [
+        { id: first, name: '타코야끼 8알', price: 5000, is_sold_out: false },
+        {
+          id: created,
+          name: '치즈 타코야끼',
+          price: 5000,
+          is_sold_out: false,
+        },
+      ],
+    });
+    expect(menus.menus.get(created)).toMatchObject({
+      foodTruckId: truckId,
+      isActive: true,
+    });
+    // 어제 스냅샷은 새 메뉴로 이어지고, 다른 트럭 메뉴는 바뀌지 않는다
+    expect(pointing.menuId).toBe(created);
+    expect(menus.menus.get(otherMenu)).toMatchObject({
+      foodTruckId: otherTruckId,
+      name: '다른 트럭 메뉴',
+      price: 9000,
+      isActive: false,
+    });
+
+    // 다시 불러도 또 만들지 않는다
+    const again = await importYesterday(sessionId, bearer).expect(200);
+    expect(again.body).toEqual(res.body);
+    expect((await listMenus(truckId, bearer)).body).toHaveLength(3);
+  });
+
   it('어제 세션이 없으면 0건', async () => {
     const { bearer, truckId } = await owner();
     const menuId = await addMenu(truckId, bearer, '타코야끼 8알');
@@ -457,13 +518,11 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     });
   });
 
-  it('되살리기 중 DB 오류면 500(원문 비노출), 다시 부르면 끝난다', async () => {
+  it('가져오기 DB 함수가 실패하면(트랜잭션 롤백) 500(원문 비노출), 메뉴가 그대로이고 다시 부르면 끝난다', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const { bearer, sessionId, first, second } = await readyToImport();
     menus.set(first, { isActive: false });
-    vi.spyOn(menus, 'activateInFoodTruck').mockRejectedValueOnce(
-      new Error('db down (secret detail)'),
-    );
+    sessions.importYesterdayMenusError = new Error('db down (secret detail)');
 
     const res = await importYesterday(sessionId, bearer);
 
@@ -480,15 +539,19 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     expect(menus.menus.get(first)?.isActive).toBe(true);
   });
 
-  it('스냅샷 잇기가 실패하면 만든 메뉴를 지우고 500, 다시 부르면 한 벌만 생긴다', async () => {
+  it('지운 메뉴를 다시 만드는 중 DB 함수가 실패하면 500, 메뉴가 만들어지지 않고 스냅샷도 그대로이며 다시 부르면 한 벌만 생긴다', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    const { bearer, truckId, sessionId, second } = await readyToImport();
+    const { bearer, truckId, sessionId, second, yesterdayId } =
+      await readyToImport();
     await request(app.getHttpServer())
       .delete(`/api/v1/food-trucks/${truckId}/menus/${second}`)
       .set('Authorization', bearer)
       .expect(204);
-    vi.spyOn(sessions, 'linkSessionMenus').mockRejectedValueOnce(
-      new Error('update failed (secret detail)'),
+    const snapshotsBefore = sessions
+      .snapshotsOf(yesterdayId)
+      .map((s) => s.menuId);
+    sessions.importYesterdayMenusError = new Error(
+      'update failed (secret detail)',
     );
 
     const res = await importYesterday(sessionId, bearer);
@@ -496,6 +559,9 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     expect(res.status).toBe(500);
     expect(JSON.stringify(res.body)).not.toContain('secret detail');
     expect((await listMenus(truckId, bearer)).body).toHaveLength(1);
+    expect(sessions.snapshotsOf(yesterdayId).map((s) => s.menuId)).toEqual(
+      snapshotsBefore,
+    );
 
     const retry = await importYesterday(sessionId, bearer).expect(200);
     expect(retry.body.imported_count).toBe(2);
@@ -504,26 +570,45 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
     expect((await listMenus(truckId, bearer)).body).toHaveLength(2);
   });
 
-  it('스냅샷 잇기가 0행이면 만든 메뉴를 지우고 500, 다시 부르면 한 벌만 생긴다', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  it('동시에 두 번 불러도(DB 함수가 세션 행 잠금으로 직렬화) 지운 메뉴는 한 벌만 생기고 두 응답이 같다', async () => {
     const { bearer, truckId, sessionId, second } = await readyToImport();
     await request(app.getHttpServer())
       .delete(`/api/v1/food-trucks/${truckId}/menus/${second}`)
       .set('Authorization', bearer)
       .expect(204);
-    sessions.linkSessionMenusNoRows = true;
+
+    const [a, b] = await Promise.all([
+      importYesterday(sessionId, bearer),
+      importYesterday(sessionId, bearer),
+    ]);
+
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(b.body).toEqual(a.body);
+    expect(a.body.imported_count).toBe(2);
+    expect((await listMenus(truckId, bearer)).body).toHaveLength(2);
+  });
+
+  it('확인 뒤 다른 요청이 세션을 오픈하면(DB 함수가 IMPORT_NOT_PREPARING 으로 거절) 409, 메뉴를 바꾸지 않는다', async () => {
+    const { bearer, sessionId, first } = await readyToImport();
+    menus.set(first, { isActive: false });
+    const findById = sessions.findById.bind(sessions);
+    vi.spyOn(sessions, 'findById').mockImplementationOnce(async (id) => {
+      const found = await findById(id);
+      const session = sessions.sessions.get(id);
+      if (session) {
+        session.status = 'open';
+      }
+      return found;
+    });
 
     const res = await importYesterday(sessionId, bearer);
 
-    expect(res.status).toBe(500);
-    expect(res.body).toEqual(errorBody('INTERNAL_SERVER_ERROR'));
-    expect((await listMenus(truckId, bearer)).body).toHaveLength(1);
-
-    const retry = await importYesterday(sessionId, bearer).expect(200);
-    expect(retry.body.imported_count).toBe(2);
-    expect((await listMenus(truckId, bearer)).body).toHaveLength(2);
-    await importYesterday(sessionId, bearer).expect(200);
-    expect((await listMenus(truckId, bearer)).body).toHaveLength(2);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      error: { code: 'CONFLICT', message: NOT_PREPARING },
+    });
+    expect(menus.menus.get(first)?.isActive).toBe(false);
   });
 
   it.each([
@@ -535,17 +620,10 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
           .mockRejectedValueOnce(new Error('db down (secret detail)')),
     ],
     [
-      '어제 스냅샷 조회',
+      '가져오기 DB 함수',
       () =>
         vi
-          .spyOn(sessions, 'listSessionMenus')
-          .mockRejectedValueOnce(new Error('db down (secret detail)')),
-    ],
-    [
-      '메뉴 생성',
-      () =>
-        vi
-          .spyOn(menus, 'create')
+          .spyOn(sessions, 'importYesterdayMenus')
           .mockRejectedValueOnce(new Error('db down (secret detail)')),
     ],
   ])('%s 중 DB 오류면 500, 원문을 내보내지 않는다', async (_label, breakIt) => {

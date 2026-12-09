@@ -342,47 +342,6 @@ describe('MenusRepository', () => {
     },
   );
 
-  it('activateInFoodTruck 은 트럭 조건·id 목록으로 is_active 만 true 로 바꾸고 id 오름차순으로 돌려준다', async () => {
-    const { client, calls } = fakeClient({
-      data: [
-        { ...row, id: 4, is_active: true },
-        { ...row, id: 2, is_active: true },
-      ],
-      error: null,
-    });
-
-    const menus = await new MenusRepository(client).activateInFoodTruck(
-      3,
-      [4, 2],
-    );
-
-    expect(menus.map((m) => m.id)).toEqual([2, 4]);
-    expect(calls).toEqual([
-      { method: 'from', args: ['menus'] },
-      { method: 'update', args: [{ is_active: true }] },
-      { method: 'eq', args: ['food_truck_id', 3] },
-      { method: 'in', args: ['id', [4, 2]] },
-      { method: 'select', args: ['*'] },
-    ]);
-  });
-
-  it('activateInFoodTruck 은 id 목록이 비면 조회하지 않고 빈 배열', async () => {
-    const { client, calls } = fakeClient({ data: null, error: null });
-
-    await expect(
-      new MenusRepository(client).activateInFoodTruck(3, []),
-    ).resolves.toEqual([]);
-    expect(calls).toEqual([]);
-  });
-
-  it('activateInFoodTruck 은 갱신된 행이 null 이면 빈 배열', async () => {
-    const { client } = fakeClient({ data: null, error: null });
-
-    await expect(
-      new MenusRepository(client).activateInFoodTruck(3, [1]),
-    ).resolves.toEqual([]);
-  });
-
   it('deleteInFoodTruck 은 id 와 food_truck_id 로 지우고 지운 행이 있으면 true', async () => {
     const { client, calls } = fakeClient({ data: [{ id: 5 }], error: null });
 
@@ -421,7 +380,6 @@ describe('MenusRepository', () => {
     ],
     ['updateInFoodTruck', (repo) => repo.updateInFoodTruck(3, 1, patch)],
     ['deleteInFoodTruck', (repo) => repo.deleteInFoodTruck(3, 5)],
-    ['activateInFoodTruck', (repo) => repo.activateInFoodTruck(3, [1, 2])],
     ['findInFoodTruck', (repo) => repo.findInFoodTruck(3, 1)],
     [
       'toggleSoldOut',

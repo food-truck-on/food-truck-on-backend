@@ -1,8 +1,11 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { MenuRow } from '../menus/menus.repository.js';
 import {
+  MenuImportRejectedError,
   SessionAlreadyExistsError,
   SessionLocationNotFoundError,
+  SessionOpenRejectedError,
   SessionsRepository,
   type SessionMenuRow,
   type StoreSessionRow,
@@ -39,6 +42,10 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     from: (table: string) => {
       calls.push({ method: 'from', args: [table] });
       return builder;
+    },
+    rpc: (fn: string, params: unknown) => {
+      calls.push({ method: 'rpc', args: [fn, params] });
+      return Promise.resolve(result);
     },
   } as unknown as SupabaseClient;
   return { client, calls };
@@ -424,45 +431,6 @@ describe('SessionsRepository', () => {
     ).not.toContain('secret detail');
   });
 
-  it('markOpen 은 preparing 세션만 조건부로 open·opened_at 으로 바꾸고 갱신된 행을 돌려준다', async () => {
-    const openedAt = new Date('2026-12-09T02:00:00.000Z');
-    const { client, calls } = fakeClient({
-      data: [
-        { ...row, status: 'open', opened_at: '2026-12-09T02:00:00+00:00' },
-      ],
-      error: null,
-    });
-
-    const session = await new SessionsRepository(client).markOpen(10, openedAt);
-
-    expect(session).toMatchObject({ id: 10, status: 'open', openedAt });
-    expect(calls).toEqual([
-      { method: 'from', args: ['store_sessions'] },
-      {
-        method: 'update',
-        args: [{ status: 'open', opened_at: '2026-12-09T02:00:00.000Z' }],
-      },
-      { method: 'eq', args: ['id', 10] },
-      { method: 'eq', args: ['status', 'preparing'] },
-      { method: 'select', args: ['*'] },
-    ]);
-  });
-
-  it('revertOpen 은 open 세션만 조건부로 preparing·opened_at null 로 되돌린다', async () => {
-    const { client, calls } = fakeClient({ data: [row], error: null });
-
-    const session = await new SessionsRepository(client).revertOpen(10);
-
-    expect(session).toMatchObject({ id: 10, status: 'preparing' });
-    expect(calls).toEqual([
-      { method: 'from', args: ['store_sessions'] },
-      { method: 'update', args: [{ status: 'preparing', opened_at: null }] },
-      { method: 'eq', args: ['id', 10] },
-      { method: 'eq', args: ['status', 'open'] },
-      { method: 'select', args: ['*'] },
-    ]);
-  });
-
   it('markClosed 는 open 세션만 조건부로 closed·closed_at 으로 바꾼다', async () => {
     const closedAt = new Date('2026-12-09T12:00:00.000Z');
     const { client, calls } = fakeClient({
@@ -489,9 +457,6 @@ describe('SessionsRepository', () => {
   });
 
   it.each<[string, (repo: SessionsRepository) => Promise<unknown>, unknown]>([
-    ['markOpen', (repo) => repo.markOpen(10, new Date()), []],
-    ['markOpen', (repo) => repo.markOpen(10, new Date()), null],
-    ['revertOpen', (repo) => repo.revertOpen(10), []],
     ['markClosed', (repo) => repo.markClosed(10, new Date()), []],
     ['markClosed', (repo) => repo.markClosed(10, new Date()), null],
   ])('%s 는 갱신된 행이 없으면(%#) null', async (_name, run, data) => {
@@ -500,86 +465,234 @@ describe('SessionsRepository', () => {
     await expect(run(new SessionsRepository(client))).resolves.toBeNull();
   });
 
-  it('deleteSessionMenus 는 세션의 스냅샷을 모두 지운다', async () => {
-    const { client, calls } = fakeClient({ data: null, error: null });
-
-    await expect(
-      new SessionsRepository(client).deleteSessionMenus(10),
-    ).resolves.toBeUndefined();
-
-    expect(calls).toEqual([
-      { method: 'from', args: ['session_menus'] },
-      { method: 'delete', args: [] },
-      { method: 'eq', args: ['session_id', 10] },
-    ]);
-  });
-
-  it('linkSessionMenus 는 그 세션의 스냅샷 id 목록만 menu_id 를 바꾸고 바뀐 행 수를 돌려준다', async () => {
-    const { client, calls } = fakeClient({
-      data: [{ id: 21 }, { id: 23 }],
-      error: null,
-    });
-
-    await expect(
-      new SessionsRepository(client).linkSessionMenus(9, [21, 23], 100),
-    ).resolves.toBe(2);
-    expect(calls).toEqual([
-      { method: 'from', args: ['session_menus'] },
-      { method: 'update', args: [{ menu_id: 100 }] },
-      { method: 'eq', args: ['session_id', 9] },
-      { method: 'in', args: ['id', [21, 23]] },
-      { method: 'select', args: ['id'] },
-    ]);
-  });
-
-  it('linkSessionMenus 는 id 목록이 비면 쓰지 않고 0, 결과가 null 이면 0', async () => {
-    const empty = fakeClient({ data: null, error: null });
-    await expect(
-      new SessionsRepository(empty.client).linkSessionMenus(9, [], 100),
-    ).resolves.toBe(0);
-    expect(empty.calls).toEqual([]);
-
-    const none = fakeClient({ data: null, error: null });
-    await expect(
-      new SessionsRepository(none.client).linkSessionMenus(9, [21], 100),
-    ).resolves.toBe(0);
-  });
-
-  it('insertSessionMenus 는 한 번의 INSERT 로 snake_case 행을 넣고 id 오름차순 도메인 모델로 돌려준다', async () => {
+  it('openWithSnapshot 은 open_store_session 을 세션 id·오픈 시각(ISO)으로 한 번 부르고 갱신된 행을 바꿔 돌려준다', async () => {
+    const openedAt = new Date('2026-12-09T02:00:00.000Z');
     const { client, calls } = fakeClient({
       data: [
-        { ...menuRow, id: 22, menu_id: 3, name: '치즈 타코야끼', price: 6000 },
-        menuRow,
+        {
+          ...row,
+          status: 'open',
+          latitude: '37.1234567',
+          longitude: '127.1234567',
+          opened_at: '2026-12-09T02:00:00+00:00',
+        },
       ],
       error: null,
     });
 
-    const menus = await new SessionsRepository(client).insertSessionMenus(10, [
-      { menuId: 1, name: '타코야끼 8알', price: 5000 },
-      { menuId: 3, name: '치즈 타코야끼', price: 6000 },
-    ]);
+    const session = await new SessionsRepository(client).openWithSnapshot(
+      10,
+      openedAt,
+    );
 
-    expect(menus.map((m) => m.id)).toEqual([21, 22]);
-    expect(menus[1]).toMatchObject({
-      sessionId: 10,
-      menuId: 3,
-      name: '치즈 타코야끼',
-      price: 6000,
+    expect(session).toMatchObject({
+      id: 10,
+      status: 'open',
+      openedAt,
+      latitude: 37.1234567,
+      longitude: 127.1234567,
     });
     expect(calls).toEqual([
-      { method: 'from', args: ['session_menus'] },
       {
-        method: 'insert',
+        method: 'rpc',
         args: [
-          [
-            { session_id: 10, menu_id: 1, name: '타코야끼 8알', price: 5000 },
-            { session_id: 10, menu_id: 3, name: '치즈 타코야끼', price: 6000 },
-          ],
+          'open_store_session',
+          { p_session_id: 10, p_opened_at: '2026-12-09T02:00:00.000Z' },
         ],
       },
-      { method: 'select', args: ['*'] },
     ]);
   });
+
+  it('openWithSnapshot 은 결과가 단일 객체여도 세션으로 바꾼다', async () => {
+    const { client } = fakeClient({
+      data: { ...row, status: 'open', opened_at: '2026-12-09T02:00:00Z' },
+      error: null,
+    });
+
+    await expect(
+      new SessionsRepository(client).openWithSnapshot(10, new Date()),
+    ).resolves.toMatchObject({ id: 10, status: 'open' });
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])(
+    'openWithSnapshot 은 돌려받은 행이 %s 이면 로그 남기고 500',
+    async (_label, data) => {
+      const { client } = fakeClient({ data, error: null });
+
+      const error = await new SessionsRepository(client)
+        .openWithSnapshot(10, new Date())
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringMatching(/^open_store_session\.openWithSnapshot 실패/),
+      );
+    },
+  );
+
+  it.each([
+    'SESSION_NOT_FOUND',
+    'SESSION_NOT_PREPARING',
+    'SESSION_MENU_REQUIRED',
+  ])(
+    'openWithSnapshot 은 P0001 %s 를 SessionOpenRejectedError 로 바꾼다(500 로그 없음)',
+    async (token) => {
+      const { client } = fakeClient({
+        data: null,
+        error: { code: 'P0001', message: token },
+      });
+
+      const error = await new SessionsRepository(client)
+        .openWithSnapshot(10, new Date())
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SessionOpenRejectedError);
+      expect((error as SessionOpenRejectedError).reason).toBe(token);
+      expect(logError).not.toHaveBeenCalled();
+    },
+  );
+
+  const menuRowOf = (
+    id: number,
+    overrides: Partial<MenuRow> = {},
+  ): MenuRow => ({
+    id,
+    food_truck_id: 3,
+    name: `메뉴 ${id}`,
+    price: 5000,
+    sold_out_date: null,
+    is_active: true,
+    created_at: '2026-12-09T00:00:00.000Z',
+    updated_at: '2026-12-09T00:00:00.000Z',
+    ...overrides,
+  });
+
+  it('importYesterdayMenus 는 import_yesterday_menus 를 세션 id 로 한 번 부르고 메뉴 행을 id 오름차순 도메인 모델로 돌려준다', async () => {
+    const { client, calls } = fakeClient({
+      data: [
+        menuRowOf(7, { price: '6000' as unknown as number }),
+        menuRowOf(2, { sold_out_date: '2026-12-09' }),
+      ],
+      error: null,
+    });
+
+    const menus = await new SessionsRepository(client).importYesterdayMenus(10);
+
+    expect(menus).toEqual([
+      {
+        id: 2,
+        foodTruckId: 3,
+        name: '메뉴 2',
+        price: 5000,
+        soldOutDate: '2026-12-09',
+        isActive: true,
+        createdAt: new Date('2026-12-09T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-09T00:00:00.000Z'),
+      },
+      expect.objectContaining({ id: 7, price: 6000 }),
+    ]);
+    expect(calls).toEqual([
+      { method: 'rpc', args: ['import_yesterday_menus', { p_session_id: 10 }] },
+    ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('importYesterdayMenus 는 결과가 %s 이면 빈 배열', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new SessionsRepository(client).importYesterdayMenus(10),
+    ).resolves.toEqual([]);
+  });
+
+  it.each(['SESSION_NOT_FOUND', 'IMPORT_NOT_PREPARING'])(
+    'importYesterdayMenus 는 P0001 %s 를 MenuImportRejectedError 로 바꾼다(500 로그 없음)',
+    async (token) => {
+      const { client } = fakeClient({
+        data: null,
+        error: { code: 'P0001', message: token },
+      });
+
+      const error = await new SessionsRepository(client)
+        .importYesterdayMenus(10)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(MenuImportRejectedError);
+      expect((error as MenuImportRejectedError).reason).toBe(token);
+      expect(logError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<
+    [
+      string,
+      string,
+      (repo: SessionsRepository) => Promise<unknown>,
+      { code: string; message: string },
+    ]
+  >([
+    [
+      'openWithSnapshot',
+      '알 수 없는 P0001 토큰',
+      (repo) => repo.openWithSnapshot(10, new Date()),
+      { code: 'P0001', message: 'SOMETHING_ELSE (secret detail)' },
+    ],
+    [
+      'openWithSnapshot',
+      '가져오기 전용 토큰',
+      (repo) => repo.openWithSnapshot(10, new Date()),
+      { code: 'P0001', message: 'IMPORT_NOT_PREPARING' },
+    ],
+    [
+      'openWithSnapshot',
+      'P0001 이 아닌 코드의 토큰 메시지',
+      (repo) => repo.openWithSnapshot(10, new Date()),
+      { code: '42883', message: 'SESSION_NOT_PREPARING' },
+    ],
+    [
+      'importYesterdayMenus',
+      '알 수 없는 P0001 토큰',
+      (repo) => repo.importYesterdayMenus(10),
+      { code: 'P0001', message: 'SOMETHING_ELSE (secret detail)' },
+    ],
+    [
+      'importYesterdayMenus',
+      '오픈 전용 토큰',
+      (repo) => repo.importYesterdayMenus(10),
+      { code: 'P0001', message: 'SESSION_MENU_REQUIRED' },
+    ],
+    [
+      'importYesterdayMenus',
+      '함수 없음(마이그레이션 미적용)',
+      (repo) => repo.importYesterdayMenus(10),
+      {
+        code: 'PGRST202',
+        message: 'Could not find the function (secret detail)',
+      },
+    ],
+  ])(
+    '%s 는 %s 이면 원문 없는 500 이고 로그에 남긴다',
+    async (name, _label, run, dbError) => {
+      const { client } = fakeClient({ data: null, error: dbError });
+
+      const error = await run(new SessionsRepository(client)).catch(
+        (e: unknown) => e,
+      );
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect(
+        JSON.stringify((error as InternalServerErrorException).getResponse()),
+      ).not.toContain('secret detail');
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining(`.${name} 실패: code=${dbError.code}`),
+      );
+    },
+  );
 
   it.each<[string, string, (repo: SessionsRepository) => Promise<unknown>]>([
     ['findById', 'store_sessions', (repo) => repo.findById(10)],
@@ -595,26 +708,16 @@ describe('SessionsRepository', () => {
       (repo) => repo.updateLocation(10, locationPatch),
     ],
     ['listSessionMenus', 'session_menus', (repo) => repo.listSessionMenus(10)],
-    [
-      'linkSessionMenus',
-      'session_menus',
-      (repo) => repo.linkSessionMenus(9, [21], 100),
-    ],
-    ['markOpen', 'store_sessions', (repo) => repo.markOpen(10, new Date())],
-    ['revertOpen', 'store_sessions', (repo) => repo.revertOpen(10)],
     ['markClosed', 'store_sessions', (repo) => repo.markClosed(10, new Date())],
     [
-      'deleteSessionMenus',
-      'session_menus',
-      (repo) => repo.deleteSessionMenus(10),
+      'openWithSnapshot',
+      'open_store_session',
+      (repo) => repo.openWithSnapshot(10, new Date()),
     ],
     [
-      'insertSessionMenus',
-      'session_menus',
-      (repo) =>
-        repo.insertSessionMenus(10, [
-          { menuId: 1, name: '타코야끼 8알', price: 5000 },
-        ]),
+      'importYesterdayMenus',
+      'import_yesterday_menus',
+      (repo) => repo.importYesterdayMenus(10),
     ],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',

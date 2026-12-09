@@ -51,10 +51,3 @@ export interface SessionMenu {
   price: number;
   createdAt: Date;
 }
-
-/** 오픈 때 `session_menus` 에 저장할 메뉴 한 줄(판매 중 메뉴의 이름·가격 복사본) */
-export interface SessionMenuSnapshotInput {
-  menuId: number;
-  name: string;
-  price: number;
-}

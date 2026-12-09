@@ -1095,14 +1095,34 @@ GET /api/v1/customer/food-trucks/nearby
 GET /api/v1/customer/food-trucks/:shareSlug
 ```
 
-> 인증 불필요
+> 인증 불필요 (`Authorization` 헤더를 보지 않는다. 보내도 무시)
+>
+> - 공유 링크(`/t/{share_slug}`)나 목록([CUSTOMER-1](#customer-1-내-주변-푸드트럭-목록-조회))의 `share_slug`로 트럭 하나와 **오늘(KST)** 영업 정보·메뉴를 본다. "오늘"은 `STORE-SESSION-1`과 같은 KST 날짜다(KST 자정 = UTC 15:00에 바뀐다).
+> - 오늘 세션은 상태와 관계없이(`preparing`·`open`·`closed`) 본다. 세션이 있고 위치(좌표)가 설정됐으면 `status`·`location_label`·`open_time`·`close_time`·`latitude`·`longitude`를 채운다.
+> - 오늘 세션이 없거나 위치(좌표)를 정하지 않았으면 `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 모두 `null`이다(`status`도 `null`). 이때도 200이고 `id`·`name`·`menus`는 준다.
+> - `distance_m`: `lat`·`lng`를 **둘 다** 보냈고 오늘 위치가 있을 때만, 요청 위치와 영업 위치 사이의 하버사인 거리(지구 반지름 6,371,008.8m)를 반올림한 정수(m). 아니면 `null`.
+> - 메뉴(`id` 오름차순):
+>   - 오늘 세션이 없거나 `preparing`이면(위치 유무와 관계없이) 트럭의 **판매 중**(`is_active = true`) 메뉴. `id`는 메뉴 id.
+>   - `open`·`closed`면 오픈 때 저장한 **세션 메뉴 스냅샷**. `id`는 세션 메뉴 id, `name`·`price`는 오픈 때 값이다(오픈 뒤 메뉴 이름·가격을 바꿔도 반영되지 않는다).
+>   - `is_sold_out`은 `sold_out_date = 오늘(KST)`이면 `true`. 스냅샷은 연결된 원본 메뉴의 `sold_out_date`로 판정하므로 오픈 뒤 품절 토글(`MENU-6`)이 반영된다. 원본 메뉴가 지워졌으면 `false`.
+> - 응답에는 사장님 정보·세션 id·내부 날짜를 넣지 않는다. `share_slug`는 요청 경로에 있으므로 응답에 다시 넣지 않는다.
+
+**Path Parameter**
+
+| 이름 | 설명 |
+|---|---|
+| `shareSlug` | 트럭의 공유 식별자(`share_slug`). 소문자·숫자·하이픈(`-`) 1~64자(`^[a-z0-9-]{1,64}$`). 형식이 다르면(대문자·65자 이상 등) 조회하지 않고 없는 슬러그와 같은 404 |
 
 **Query Parameter**
 
 | 이름    | 필수 | 설명                                         |
 | ----- | -- | ------------------------------------------ |
-| `lat` | X  | 현재 위도. `lng`와 함께 보낼 때만 `distance_m`을 계산한다 |
-| `lng` | X  | 현재 경도. `lat`와 함께 보낼 때만 `distance_m`을 계산한다 |
+| `lat` | X  | 현재 위도. `-90`~`90`의 10진수. `lng`와 함께 보낼 때만 `distance_m`을 계산한다 |
+| `lng` | X  | 현재 경도. `-180`~`180`의 10진수. `lat`와 함께 보낼 때만 `distance_m`을 계산한다 |
+
+- `lat`·`lng`는 둘 다 보내거나 둘 다 생략한다. 하나만 보내면 400.
+- 형식은 CUSTOMER-1과 같다(부호 `-`와 소수점만 쓰는 10진수. 빈 값·공백·문자·`NaN`·`Infinity`·지수 표기·`+` 부호·여러 번 보낸 값·`37.`·`.5`는 400).
+- 정의하지 않은 쿼리 파라미터는 무시한다.
 
 **Request Body** 없음
 
@@ -1128,6 +1148,50 @@ GET /api/v1/customer/food-trucks/:shareSlug
 ```
 
 > `lat`·`lng`를 보내지 않으면 `distance_m`은 `null`이다.
+
+오늘 세션이 없거나 위치를 정하지 않은 경우:
+
+```json
+{
+  "id": 1,
+  "name": "타코야끼 달인",
+  "status": null,
+  "location_label": null,
+  "open_time": null,
+  "close_time": null,
+  "distance_m": null,
+  "latitude": null,
+  "longitude": null,
+  "menus": [
+    { "id": 1, "name": "타코야끼 8알", "price": 5000, "is_sold_out": false }
+  ]
+}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 푸드트럭 id |
+| `name` | string | 푸드트럭 이름 |
+| `status` | string \| null | 오늘 영업 상태. `preparing` \| `open` \| `closed`. 오늘 정보가 없으면 `null` |
+| `location_label` | string \| null | 영업 위치 이름. 오늘 정보가 없으면 `null` |
+| `open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았거나 오늘 정보가 없으면 `null` |
+| `close_time` | string \| null | 영업 종료 시간(`HH:mm`). 정하지 않았거나 오늘 정보가 없으면 `null` |
+| `distance_m` | integer \| null | 요청 위치에서의 거리(m, 반올림). `lat`·`lng`가 없거나 오늘 정보가 없으면 `null` |
+| `latitude` | number \| null | 영업 위치 위도. 오늘 정보가 없으면 `null` |
+| `longitude` | number \| null | 영업 위치 경도. 오늘 정보가 없으면 `null` |
+| `menus` | array | 메뉴(`id` 오름차순). 없으면 `[]` |
+| `menus[].id` | integer | 오늘 세션이 없거나 `preparing`이면 메뉴 id, `open`·`closed`면 세션 메뉴 id |
+| `menus[].name` | string | 메뉴 이름(스냅샷은 오픈 때 이름) |
+| `menus[].price` | integer | 가격(스냅샷은 오픈 때 가격) |
+| `menus[].is_sold_out` | boolean | 오늘(KST) 품절 여부. 스냅샷은 원본 메뉴로 판정, 원본이 지워졌으면 `false` |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `lat`·`lng` 중 하나만 보냄, 10진수가 아니거나 범위를 벗어남 |
+| 404 | `NOT_FOUND` | 그 `share_slug`의 푸드트럭이 없음(형식이 틀린 슬러그 포함, 메시지 같음) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1200,4 +1264,5 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | CUSTOMER-2             | 표의 경로가 `/api/v1/cuistomer/...`         | `/api/v1/customer/...` | 오타, 본문 경로와 맞춤                         |
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
+| CUSTOMER-2 | 오늘 정보가 없을 때(세션 없음·위치 없음)의 응답이 없음 | 200, `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 `null` | 공유 링크는 영업하지 않는 날에도 열리므로 트럭 이름·메뉴는 보여 준다 |
 | 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

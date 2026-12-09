@@ -7,13 +7,30 @@ import {
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BoundingBox } from '../common/geo/distance.js';
 import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
+import type { StoreSessionStatus } from '../food-trucks/food-truck.model.js';
 import {
   NEARBY_SESSION_STATUSES,
+  type CustomerFoodTruck,
+  type CustomerMenu,
+  type CustomerSessionMenu,
+  type CustomerTodaySession,
+  type MenuSoldOutDate,
   type NearbySessionCandidate,
   type NearbySessionStatus,
 } from './customer.model.js';
 
 const SESSIONS_TABLE = 'store_sessions';
+const FOOD_TRUCKS_TABLE = 'food_trucks';
+const MENUS_TABLE = 'menus';
+const SESSION_MENUS_TABLE = 'session_menus';
+
+/** CUSTOMER-2 에서 읽는 컬럼. 사장님 정보(owner_id)·내부 날짜는 읽지 않는다. */
+export const DETAIL_FOOD_TRUCK_COLUMNS = 'id, name';
+export const DETAIL_SESSION_COLUMNS =
+  'id, status, location_label, latitude, longitude, open_time, close_time';
+export const DETAIL_MENU_COLUMNS = 'id, name, price, sold_out_date';
+export const DETAIL_SESSION_MENU_COLUMNS = 'id, menu_id, name, price';
+export const MENU_SOLD_OUT_COLUMNS = 'id, sold_out_date';
 
 /**
  * 주변 목록 DB 후보(검색 상자 안 세션)의 최대 개수. 거리로 거르기 전 단계라 응답 상한(200)보다 넉넉히 잡는다.
@@ -47,9 +64,62 @@ export interface NearbyCandidateRow {
   food_trucks: EmbeddedFoodTruckRow | EmbeddedFoodTruckRow[] | null;
 }
 
+interface DetailFoodTruckRow {
+  id: number;
+  name: string;
+}
+
+/** latitude·longitude 는 numeric(10, 7) 이라 PostgREST 가 문자열로 줄 수도 있다. */
+export interface DetailSessionRow {
+  id: number;
+  status: StoreSessionStatus;
+  location_label: string | null;
+  latitude: number | string | null;
+  longitude: number | string | null;
+  open_time: string | null;
+  close_time: string | null;
+}
+
+interface DetailMenuRow {
+  id: number;
+  name: string;
+  price: number;
+  sold_out_date: string | null;
+}
+
+interface DetailSessionMenuRow {
+  id: number;
+  menu_id: number | null;
+  name: string;
+  price: number;
+}
+
+interface MenuSoldOutRow {
+  id: number;
+  sold_out_date: string | null;
+}
+
 interface SupabaseErrorLike {
   message: string;
   code?: string;
+}
+
+function toNullableNumber(value: number | string | null): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+export function toCustomerTodaySession(
+  row: DetailSessionRow,
+): CustomerTodaySession {
+  return {
+    id: Number(row.id),
+    status: row.status,
+    locationLabel: row.location_label ?? null,
+    latitude: toNullableNumber(row.latitude),
+    longitude: toNullableNumber(row.longitude),
+    openTime: row.open_time ?? null,
+    closeTime: row.close_time ?? null,
+  };
 }
 
 export function toNearbySessionCandidate(
@@ -127,12 +197,113 @@ export class CustomerRepository {
     return rows.slice(0, NEARBY_MAX_CANDIDATES).map(toNearbySessionCandidate);
   }
 
+  /** CUSTOMER-2. 공유 슬러그(unique)로 트럭을 찾는다. 없으면 null. id·이름만 읽는다. */
+  async findFoodTruckByShareSlug(
+    shareSlug: string,
+  ): Promise<CustomerFoodTruck | null> {
+    const { data, error } = await this.client
+      .from(FOOD_TRUCKS_TABLE)
+      .select(DETAIL_FOOD_TRUCK_COLUMNS)
+      .eq('share_slug', shareSlug)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findFoodTruckByShareSlug', error, FOOD_TRUCKS_TABLE);
+    }
+    if (!data) {
+      return null;
+    }
+    const row = data as unknown as DetailFoodTruckRow;
+    return { id: Number(row.id), name: row.name };
+  }
+
+  /** CUSTOMER-2. 트럭의 `date`(KST `YYYY-MM-DD`) 세션(상태 무관). 없으면 null. (트럭·날짜는 unique) */
+  async findTodaySession(
+    foodTruckId: number,
+    date: string,
+  ): Promise<CustomerTodaySession | null> {
+    const { data, error } = await this.client
+      .from(SESSIONS_TABLE)
+      .select(DETAIL_SESSION_COLUMNS)
+      .eq('food_truck_id', foodTruckId)
+      .eq('session_date', date)
+      .maybeSingle();
+    if (error) {
+      throw this.fail('findTodaySession', error, SESSIONS_TABLE);
+    }
+    return data
+      ? toCustomerTodaySession(data as unknown as DetailSessionRow)
+      : null;
+  }
+
+  /** CUSTOMER-2. 트럭의 판매 중(`is_active = true`) 메뉴. id 오름차순. 없으면 빈 배열. */
+  async findActiveMenus(foodTruckId: number): Promise<CustomerMenu[]> {
+    const { data, error } = await this.client
+      .from(MENUS_TABLE)
+      .select(DETAIL_MENU_COLUMNS)
+      .eq('food_truck_id', foodTruckId)
+      .eq('is_active', true)
+      .order('id', { ascending: true });
+    if (error) {
+      throw this.fail('findActiveMenus', error, MENUS_TABLE);
+    }
+    return ((data ?? []) as unknown as DetailMenuRow[]).map((row) => ({
+      id: Number(row.id),
+      name: row.name,
+      price: Number(row.price),
+      soldOutDate: row.sold_out_date ?? null,
+    }));
+  }
+
+  /** CUSTOMER-2. 세션 메뉴 스냅샷. id 오름차순. 없으면 빈 배열. */
+  async findSessionMenus(sessionId: number): Promise<CustomerSessionMenu[]> {
+    const { data, error } = await this.client
+      .from(SESSION_MENUS_TABLE)
+      .select(DETAIL_SESSION_MENU_COLUMNS)
+      .eq('session_id', sessionId)
+      .order('id', { ascending: true });
+    if (error) {
+      throw this.fail('findSessionMenus', error, SESSION_MENUS_TABLE);
+    }
+    return ((data ?? []) as unknown as DetailSessionMenuRow[]).map((row) => ({
+      id: Number(row.id),
+      menuId: toNullableNumber(row.menu_id),
+      name: row.name,
+      price: Number(row.price),
+    }));
+  }
+
+  /**
+   * CUSTOMER-2. 트럭의 메뉴 중 `menuIds` 의 품절 날짜를 한 번에(in) 읽는다.
+   * 없는(지워진) id 는 빠진다. `menuIds` 가 비면 조회하지 않고 빈 배열.
+   */
+  async findMenuSoldOutDates(
+    foodTruckId: number,
+    menuIds: number[],
+  ): Promise<MenuSoldOutDate[]> {
+    if (menuIds.length === 0) {
+      return [];
+    }
+    const { data, error } = await this.client
+      .from(MENUS_TABLE)
+      .select(MENU_SOLD_OUT_COLUMNS)
+      .eq('food_truck_id', foodTruckId)
+      .in('id', menuIds);
+    if (error) {
+      throw this.fail('findMenuSoldOutDates', error, MENUS_TABLE);
+    }
+    return ((data ?? []) as unknown as MenuSoldOutRow[]).map((row) => ({
+      id: Number(row.id),
+      soldOutDate: row.sold_out_date ?? null,
+    }));
+  }
+
   private fail(
     operation: string,
     error: SupabaseErrorLike,
+    table: string = SESSIONS_TABLE,
   ): InternalServerErrorException {
     this.logger.error(
-      `${SESSIONS_TABLE}.${operation} 실패: code=${error.code ?? '-'} message=${error.message}`,
+      `${table}.${operation} 실패: code=${error.code ?? '-'} message=${error.message}`,
     );
     return new InternalServerErrorException();
   }

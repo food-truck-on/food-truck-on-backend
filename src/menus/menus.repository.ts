@@ -126,6 +126,30 @@ export class MenusRepository {
     return row ? toMenu(row) : null;
   }
 
+  /**
+   * 트럭의 메뉴 여러 개를 판매 중(`is_active = true`)으로 되살린다(MENU-5).
+   * 이름·가격·품절 날짜는 바꾸지 않는다. 갱신된 메뉴를 id 오름차순으로 돌려준다
+   * (그 사이 지워졌거나 다른 트럭의 메뉴인 id 는 빠진다). `menuIds` 가 비면 조회하지 않고 빈 배열.
+   */
+  async activateInFoodTruck(
+    foodTruckId: number,
+    menuIds: number[],
+  ): Promise<Menu[]> {
+    if (menuIds.length === 0) {
+      return [];
+    }
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ is_active: true })
+      .eq('food_truck_id', foodTruckId)
+      .in('id', menuIds)
+      .select('*');
+    if (error) {
+      throw this.fail('activateInFoodTruck', error);
+    }
+    return ((data ?? []) as MenuRow[]).map(toMenu).sort((a, b) => a.id - b.id);
+  }
+
   /** 트럭의 메뉴 하나. 없으면(없는 id 이거나 다른 트럭의 메뉴) null. */
   async findInFoodTruck(
     foodTruckId: number,

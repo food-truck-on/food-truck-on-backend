@@ -245,7 +245,7 @@ export class SessionsService {
     } catch (error) {
       // 원문은 로그로만 남긴다(응답에는 내보내지 않는다). 오픈을 되돌리고 500.
       this.logger.error(
-        `store_sessions.open: 세션 메뉴 저장 실패, 오픈을 되돌림 (sessionId=${sessionId}): ${describe(error)}`,
+        `store_sessions.open: 세션 메뉴 스냅샷 갱신(삭제·저장) 실패, 오픈을 되돌림 (sessionId=${sessionId}): ${describe(error)}`,
       );
       await this.revertOpen(sessionId);
       throw new InternalServerErrorException();
@@ -283,7 +283,9 @@ export class SessionsService {
     }
     const closed = await this.sessions.markClosed(sessionId, now);
     if (!closed) {
-      // open 에서 바뀔 수 있는 상태는 closed 뿐이다(다른 요청이 먼저 종료함).
+      // 확인 뒤 상태가 open 이 아니게 됨. 대개 다른 요청이 먼저 종료한 경우(closed)다.
+      // 드물게 진행 중이던 오픈이 스냅샷 갱신 실패로 되돌려져(revertOpen) preparing 이 됐을 수도 있지만,
+      // 응답 메시지는 그대로 '이미 종료'로 둔다(다시 조회하면 실제 상태를 알 수 있다).
       throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
     }
     return { id: closed.id, status: 'closed' };

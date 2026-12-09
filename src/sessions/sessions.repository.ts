@@ -344,6 +344,31 @@ export class SessionsRepository {
       .sort((a, b) => a.id - b.id);
   }
 
+  /**
+   * 세션 메뉴 스냅샷 여러 행의 `menu_id` 를 `menuId` 로 바꾼다(MENU-5).
+   * 원본이 지워진 스냅샷을 어제 메뉴 가져오기로 새로 만든 메뉴에 다시 이어, 다음 호출에서 또 만들지 않게 한다.
+   * `sessionId` 의 행만 바꾼다. 바뀐 행 수를 돌려준다. `sessionMenuIds` 가 비면 0.
+   */
+  async linkSessionMenus(
+    sessionId: number,
+    sessionMenuIds: number[],
+    menuId: number,
+  ): Promise<number> {
+    if (sessionMenuIds.length === 0) {
+      return 0;
+    }
+    const { data, error } = await this.client
+      .from(SESSION_MENUS_TABLE)
+      .update({ menu_id: menuId })
+      .eq('session_id', sessionId)
+      .in('id', sessionMenuIds)
+      .select('id');
+    if (error) {
+      throw this.fail('linkSessionMenus', error, SESSION_MENUS_TABLE);
+    }
+    return (data ?? []).length;
+  }
+
   /** 세션 메뉴 스냅샷 목록. id 오름차순. 없으면 빈 배열. */
   async listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
     const { data, error } = await this.client

@@ -30,6 +30,8 @@ export default defineConfig({
       VAPID_PUBLIC_KEY: vapid.publicKey,
       VAPID_PRIVATE_KEY: vapid.privateKey,
       VAPID_SUBJECT: 'mailto:test@example.com',
+      // CORS 허용 출처. setupApp 에 corsOrigins 를 넘기는 것은 test/cors.e2e-spec.ts 뿐이다.
+      CORS_ORIGINS: 'http://localhost:5173',
     },
   },
 });

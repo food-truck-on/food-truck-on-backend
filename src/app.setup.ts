@@ -12,7 +12,32 @@ export interface SetupAppOptions {
    * 안 주면 Express 기본(끔)을 둔다. main.ts 는 환경 변수 값을, e2e 는 시험할 값을 넘긴다.
    */
   trustProxyHops?: number;
+  /**
+   * 브라우저 호출을 허용할 프론트 출처 목록(`CORS_ORIGINS`). 주면 CORS 를 켜고, 안 주면 CORS 를 켜지 않는다.
+   * main.ts 는 환경 변수 값을, CORS e2e 는 시험할 값을 넘긴다(다른 e2e 는 넘기지 않는다).
+   */
+  corsOrigins?: string[];
 }
+
+/**
+ * CORS 허용 메서드. 컨트롤러가 실제로 쓰는 메서드만 둔다(PATCH 엔드포인트는 없다).
+ * preflight 용 OPTIONS 는 cors 미들웨어가 직접 204 로 답한다.
+ */
+const CORS_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
+/** 프론트가 보내는 요청 헤더. 인증은 `Authorization: Bearer` 헤더로 하고 쿠키는 쓰지 않는다. */
+const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type'];
+/**
+ * 브라우저 JS 가 읽을 수 있게 노출할 응답 헤더. 손님 API 요청 수 제한(@nestjs/throttler)이 붙이는 헤더다.
+ * throttler 가 이름 없는 하나(`default`)뿐이라 이름 접미사(`-<name>`)가 붙지 않는다(customer-rate-limit.ts).
+ */
+const CORS_EXPOSED_HEADERS = [
+  'Retry-After',
+  'X-RateLimit-Limit',
+  'X-RateLimit-Remaining',
+  'X-RateLimit-Reset',
+];
+/** 브라우저가 preflight 결과를 기억하는 시간(초) */
+const CORS_MAX_AGE_SECONDS = 600;
 
 /**
  * Express `trust proxy` 값. 0 이면 false(소켓 주소만 씀).
@@ -26,6 +51,7 @@ function toTrustProxySetting(hops: number): number | false {
 /**
  * 전역 prefix·검증 파이프·예외 필터·Swagger 를 적용한다. main.ts 와 e2e 테스트가 같이 쓴다.
  * `trustProxyHops` 를 주면 Express `trust proxy` 도 설정한다(요청 수 제한이 `req.ip` 로 손님을 구분한다).
+ * `corsOrigins` 를 주면 그 출처에만 CORS 헤더를 붙인다(목록에 없는 출처는 헤더 없이 응답해 브라우저가 막는다).
  */
 export function setupApp(
   app: INestApplication,
@@ -37,6 +63,17 @@ export function setupApp(
       'trust proxy',
       toTrustProxySetting(options.trustProxyHops),
     );
+  }
+  if (options.corsOrigins !== undefined) {
+    // 쿠키를 쓰지 않으므로 credentials 는 끈다(Access-Control-Allow-Credentials 를 보내지 않는다).
+    app.enableCors({
+      origin: options.corsOrigins,
+      methods: CORS_METHODS,
+      allowedHeaders: CORS_ALLOWED_HEADERS,
+      exposedHeaders: CORS_EXPOSED_HEADERS,
+      credentials: false,
+      maxAge: CORS_MAX_AGE_SECONDS,
+    });
   }
   app.setGlobalPrefix(API_PREFIX);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));

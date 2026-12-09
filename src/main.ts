@@ -10,6 +10,7 @@ async function bootstrap() {
     app.get<ConfigService<EnvironmentVariables, true>>(ConfigService);
   setupApp(app, {
     trustProxyHops: config.get('TRUST_PROXY_HOPS', { infer: true }),
+    corsOrigins: config.get('CORS_ORIGINS', { infer: true }),
   });
   await app.listen(config.get('PORT', { infer: true }));
 }

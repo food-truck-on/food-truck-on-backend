@@ -1,0 +1,276 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { MenusRepository, type MenuRow } from './menus.repository.js';
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+/** supabase-js 쿼리 빌더를 흉내 낸다. 호출을 기록하고, await 하면 정해 둔 결과를 돌려준다. */
+function fakeClient(result: { data: unknown; error: unknown }) {
+  const calls: Call[] = [];
+  const builder = Promise.resolve(result) as Promise<unknown> &
+    Record<string, unknown>;
+  for (const method of [
+    'select',
+    'insert',
+    'update',
+    'delete',
+    'eq',
+    'order',
+    'single',
+  ]) {
+    builder[method] = (...args: unknown[]) => {
+      calls.push({ method, args });
+      return builder;
+    };
+  }
+  const client = {
+    from: (table: string) => {
+      calls.push({ method: 'from', args: [table] });
+      return builder;
+    },
+  } as unknown as SupabaseClient;
+  return { client, calls };
+}
+
+const row: MenuRow = {
+  id: 1,
+  food_truck_id: 3,
+  name: '타코야끼 8알',
+  price: 5000,
+  sold_out_date: null,
+  is_active: true,
+  created_at: '2026-12-09T00:00:00.000Z',
+  updated_at: '2026-12-09T01:00:00.000Z',
+};
+
+const patch = {
+  name: '타코야끼 8알',
+  price: 5500,
+  soldOutDate: '2026-12-09',
+};
+
+describe('MenusRepository', () => {
+  let logError: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    logError = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('findByFoodTruck 은 트럭의 메뉴를 id 오름차순으로 조회해 도메인 모델로 바꾼다', async () => {
+    const { client, calls } = fakeClient({
+      data: [row, { ...row, id: 2, sold_out_date: '2026-12-08' }],
+      error: null,
+    });
+
+    const menus = await new MenusRepository(client).findByFoodTruck(3);
+
+    expect(menus).toEqual([
+      {
+        id: 1,
+        foodTruckId: 3,
+        name: '타코야끼 8알',
+        price: 5000,
+        soldOutDate: null,
+        isActive: true,
+        createdAt: new Date('2026-12-09T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-09T01:00:00.000Z'),
+      },
+      expect.objectContaining({ id: 2, soldOutDate: '2026-12-08' }),
+    ]);
+    expect(calls).toContainEqual({ method: 'from', args: ['menus'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls).toContainEqual({
+      method: 'order',
+      args: ['id', { ascending: true }],
+    });
+    expect(
+      calls.some((c) => c.method === 'eq' && c.args[0] === 'is_active'),
+    ).toBe(false);
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('findByFoodTruck 은 결과가 %s 이면 빈 배열', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new MenusRepository(client).findByFoodTruck(3),
+    ).resolves.toEqual([]);
+  });
+
+  it('create 는 트럭 id·이름·가격만 snake_case 로 넣고 저장된 행을 돌려준다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    const menu = await new MenusRepository(client).create({
+      foodTruckId: 3,
+      name: '타코야끼 8알',
+      price: 5000,
+    });
+
+    expect(menu).toMatchObject({ id: 1, foodTruckId: 3, isActive: true });
+    expect(calls).toContainEqual({
+      method: 'insert',
+      args: [{ food_truck_id: 3, name: '타코야끼 8알', price: 5000 }],
+    });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+    expect(calls.some((c) => c.method === 'single')).toBe(true);
+  });
+
+  it('updateInFoodTruck 은 id 와 food_truck_id 조건으로 고치고 고친 메뉴를 돌려준다', async () => {
+    const { client, calls } = fakeClient({
+      data: [{ ...row, price: 5500, sold_out_date: '2026-12-09' }],
+      error: null,
+    });
+
+    const menu = await new MenusRepository(client).updateInFoodTruck(
+      3,
+      1,
+      patch,
+    );
+
+    expect(menu).toMatchObject({
+      id: 1,
+      price: 5500,
+      soldOutDate: '2026-12-09',
+    });
+    expect(calls.map((c) => c.method)).toEqual([
+      'from',
+      'update',
+      'eq',
+      'eq',
+      'select',
+    ]);
+    expect(calls).toContainEqual({
+      method: 'update',
+      args: [
+        { name: '타코야끼 8알', price: 5500, sold_out_date: '2026-12-09' },
+      ],
+    });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 1] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+  });
+
+  it.each<[boolean]>([[true], [false]])(
+    'updateInFoodTruck 은 isActive 가 %s 로 오면 is_active 도 고친다',
+    async (isActive) => {
+      const { client, calls } = fakeClient({ data: [row], error: null });
+
+      await new MenusRepository(client).updateInFoodTruck(3, 1, {
+        ...patch,
+        soldOutDate: null,
+        isActive,
+      });
+
+      expect(calls).toContainEqual({
+        method: 'update',
+        args: [
+          {
+            name: '타코야끼 8알',
+            price: 5500,
+            sold_out_date: null,
+            is_active: isActive,
+          },
+        ],
+      });
+    },
+  );
+
+  it('updateInFoodTruck 은 isActive 가 없으면 is_active 를 넣지 않는다', async () => {
+    const { client, calls } = fakeClient({ data: [row], error: null });
+
+    await new MenusRepository(client).updateInFoodTruck(3, 1, {
+      ...patch,
+      isActive: undefined,
+    });
+
+    const update = calls.find((c) => c.method === 'update');
+    expect(Object.keys(update?.args[0] as object).sort()).toEqual([
+      'name',
+      'price',
+      'sold_out_date',
+    ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('updateInFoodTruck 은 고친 행이 %s 이면 null', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new MenusRepository(client).updateInFoodTruck(3, 1, patch),
+    ).resolves.toBeNull();
+  });
+
+  it('deleteInFoodTruck 은 id 와 food_truck_id 로 지우고 지운 행이 있으면 true', async () => {
+    const { client, calls } = fakeClient({ data: [{ id: 5 }], error: null });
+
+    await expect(
+      new MenusRepository(client).deleteInFoodTruck(3, 5),
+    ).resolves.toBe(true);
+    expect(calls.map((c) => c.method)).toEqual([
+      'from',
+      'delete',
+      'eq',
+      'eq',
+      'select',
+    ]);
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 5] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['food_truck_id', 3] });
+    expect(calls).toContainEqual({ method: 'select', args: ['id'] });
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('deleteInFoodTruck 은 지운 행이 %s 이면 false', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new MenusRepository(client).deleteInFoodTruck(3, 5),
+    ).resolves.toBe(false);
+  });
+
+  it.each<[string, (repo: MenusRepository) => Promise<unknown>]>([
+    ['findByFoodTruck', (repo) => repo.findByFoodTruck(3)],
+    [
+      'create',
+      (repo) => repo.create({ foodTruckId: 3, name: '메뉴', price: 1000 }),
+    ],
+    ['updateInFoodTruck', (repo) => repo.updateInFoodTruck(3, 1, patch)],
+    ['deleteInFoodTruck', (repo) => repo.deleteInFoodTruck(3, 5)],
+  ])(
+    '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
+    async (_name, run) => {
+      const secret = 'relation "menus" does not exist (secret detail)';
+      const { client } = fakeClient({
+        data: null,
+        error: { message: secret, code: '42P01' },
+      });
+
+      const error = await run(new MenusRepository(client)).catch(
+        (e: unknown) => e,
+      );
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect((error as Error).message).not.toContain('secret detail');
+      expect(
+        JSON.stringify((error as InternalServerErrorException).getResponse()),
+      ).not.toContain('secret detail');
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringMatching(/^menus\.\w+ 실패: code=42P01/),
+      );
+    },
+  );
+});

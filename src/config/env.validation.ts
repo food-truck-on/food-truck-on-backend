@@ -23,7 +23,7 @@ export interface EnvironmentVariables {
   /** 손님 API(`/customer/*`) 요청 수 제한. IP 하나가 1분에 보낼 수 있는 요청 수(nearby·상세·알림 구독 합산). 양의 정수, 기본 60 */
   CUSTOMER_RATE_LIMIT_PER_MINUTE: number;
   /**
-   * 서버 앞에서 믿을 프록시 수(Express `trust proxy`). 0 이상 정수, 기본 1(Railway 같은 프록시 한 대 뒤).
+   * 서버 앞에서 믿을 프록시 수(Express `trust proxy`). 0 이상 정수, 기본 1(Render 같은 프록시 한 대 뒤).
    * 이 수만큼 `X-Forwarded-For` 오른쪽 주소를 건너뛰어 손님 IP 를 정한다. 0 이면 헤더를 무시하고 소켓 주소를 쓴다.
    * 실제보다 크게 잡으면 손님이 `X-Forwarded-For` 를 꾸며 IP 를 바꿀 수 있다.
    */

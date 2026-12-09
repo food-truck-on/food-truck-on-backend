@@ -1,9 +1,24 @@
 import type {
   CreateStoreSessionInput,
+  SessionLocationPatch,
   SessionMenu,
   StoreSession,
 } from '../../src/sessions/session.model.js';
-import { SessionAlreadyExistsError } from '../../src/sessions/sessions.repository.js';
+import {
+  SessionAlreadyExistsError,
+  SessionLocationNotFoundError,
+} from '../../src/sessions/sessions.repository.js';
+import type { InMemoryLocationsRepository } from './location-fakes.js';
+
+/** numeric(10, 7) 처럼 소수 7자리로 맞춘다. */
+function toNumeric7(value: number): number {
+  return Number(value.toFixed(7));
+}
+
+/** DB `time` 처럼 `HH:mm` 을 `HH:mm:ss` 로 저장한다. */
+function toDbTime(value: string | null): string | null {
+  return value === null ? null : `${value}:00`;
+}
 
 /**
  * 실제 Supabase 대신 쓰는 메모리 영업 세션 저장소(`store_sessions`·`session_menus`).
@@ -17,6 +32,12 @@ export class InMemorySessionsRepository {
    * 다른 요청이 먼저 세션을 만든 것처럼 `seed` 를 부르게 한다.
    */
   beforeCreate: (() => void) | null = null;
+  /**
+   * `updateLocation` 이 UPDATE 하기 직전에 한 번 부른다. 확인 뒤 다른 요청이
+   * 세션을 종료하거나 장소를 지운 경쟁을 재현할 때 쓴다.
+   */
+  beforeUpdateLocation: (() => void) | null = null;
+  private linkedLocations: InMemoryLocationsRepository | null = null;
   private nextId = 1;
   private nextMenuId = 1;
 
@@ -42,6 +63,45 @@ export class InMemorySessionsRepository {
       return Promise.reject(new SessionAlreadyExistsError());
     }
     return Promise.resolve({ ...this.seed(input) });
+  }
+
+  /** 장소 가짜 저장소를 이으면 `location_id` FK(없는 장소면 거절)를 흉내 낸다. */
+  linkLocations(locations: InMemoryLocationsRepository): void {
+    this.linkedLocations = locations;
+  }
+
+  /** 실제 저장소처럼 `closed` 가 아닌 세션만 갱신한다. 없으면 null. */
+  updateLocation(
+    sessionId: number,
+    patch: SessionLocationPatch,
+  ): Promise<StoreSession | null> {
+    const hook = this.beforeUpdateLocation;
+    this.beforeUpdateLocation = null;
+    hook?.();
+    const session = this.sessions.get(sessionId);
+    if (!session || session.status === 'closed') {
+      return Promise.resolve(null);
+    }
+    if (
+      patch.locationId !== null &&
+      this.linkedLocations &&
+      !this.linkedLocations.locations.has(patch.locationId)
+    ) {
+      // 실제 저장소가 23503(store_sessions_location_id_fkey)에서 던지는 오류
+      return Promise.reject(new SessionLocationNotFoundError());
+    }
+    session.locationId = patch.locationId;
+    session.locationLabel = patch.locationLabel;
+    session.latitude = toNumeric7(patch.latitude);
+    session.longitude = toNumeric7(patch.longitude);
+    if (patch.openTime !== undefined) {
+      session.openTime = toDbTime(patch.openTime);
+    }
+    if (patch.closeTime !== undefined) {
+      session.closeTime = toDbTime(patch.closeTime);
+    }
+    session.updatedAt = new Date();
+    return Promise.resolve({ ...session });
   }
 
   listSessionMenus(sessionId: number): Promise<SessionMenu[]> {
@@ -109,5 +169,6 @@ export class InMemorySessionsRepository {
     this.sessions.clear();
     this.sessionMenus.clear();
     this.beforeCreate = null;
+    this.beforeUpdateLocation = null;
   }
 }

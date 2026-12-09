@@ -21,6 +21,16 @@ export class InMemoryLocationsRepository {
     );
   }
 
+  findInFoodTruck(
+    foodTruckId: number,
+    locationId: number,
+  ): Promise<Location | null> {
+    const location = this.locations.get(locationId);
+    return Promise.resolve(
+      location && location.foodTruckId === foodTruckId ? { ...location } : null,
+    );
+  }
+
   create(input: CreateLocationInput): Promise<Location> {
     const location: Location = {
       id: this.nextId,

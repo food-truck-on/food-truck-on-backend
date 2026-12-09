@@ -2,6 +2,7 @@ import { InternalServerErrorException, Logger } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   SessionAlreadyExistsError,
+  SessionLocationNotFoundError,
   SessionsRepository,
   type SessionMenuRow,
   type StoreSessionRow,
@@ -20,7 +21,9 @@ function fakeClient(result: { data: unknown; error: unknown }) {
   for (const method of [
     'select',
     'insert',
+    'update',
     'eq',
+    'neq',
     'order',
     'maybeSingle',
     'single',
@@ -66,6 +69,15 @@ const menuRow: SessionMenuRow = {
 };
 
 const input = { foodTruckId: 3, sessionDate: '2026-12-09' };
+
+const locationPatch = {
+  locationId: 4,
+  locationLabel: '행복아파트 정문 앞',
+  latitude: 37.1234567,
+  longitude: 127.1234567,
+  openTime: '11:00',
+  closeTime: null,
+};
 
 describe('SessionsRepository', () => {
   let logError: ReturnType<typeof vi.spyOn>;
@@ -281,6 +293,135 @@ describe('SessionsRepository', () => {
     ).resolves.toEqual([]);
   });
 
+  it('updateLocation 은 종료되지 않은 세션만 조건부로 갱신하고 갱신된 행을 돌려준다', async () => {
+    const { client, calls } = fakeClient({
+      data: [
+        {
+          ...row,
+          location_id: 4,
+          location_label: '행복아파트 정문 앞',
+          latitude: '37.1234567',
+          longitude: '127.1234567',
+          open_time: '11:00:00',
+          close_time: null,
+        },
+      ],
+      error: null,
+    });
+
+    const session = await new SessionsRepository(client).updateLocation(
+      10,
+      locationPatch,
+    );
+
+    expect(session).toMatchObject({
+      id: 10,
+      locationId: 4,
+      locationLabel: '행복아파트 정문 앞',
+      latitude: 37.1234567,
+      longitude: 127.1234567,
+      openTime: '11:00:00',
+      closeTime: null,
+    });
+    expect(calls.map((c) => c.method)).toEqual([
+      'from',
+      'update',
+      'eq',
+      'neq',
+      'select',
+    ]);
+    expect(calls).toContainEqual({ method: 'from', args: ['store_sessions'] });
+    expect(calls).toContainEqual({
+      method: 'update',
+      args: [
+        {
+          location_id: 4,
+          location_label: '행복아파트 정문 앞',
+          latitude: 37.1234567,
+          longitude: 127.1234567,
+          open_time: '11:00',
+          close_time: null,
+        },
+      ],
+    });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 10] });
+    expect(calls).toContainEqual({ method: 'neq', args: ['status', 'closed'] });
+    expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+  });
+
+  it('updateLocation 은 시간이 undefined 면 그 컬럼을 넣지 않는다(기존 값 유지)', async () => {
+    const { client, calls } = fakeClient({ data: [row], error: null });
+
+    await new SessionsRepository(client).updateLocation(10, {
+      locationId: null,
+      locationLabel: '직접 입력',
+      latitude: 1,
+      longitude: 2,
+    });
+
+    expect(calls).toContainEqual({
+      method: 'update',
+      args: [
+        {
+          location_id: null,
+          location_label: '직접 입력',
+          latitude: 1,
+          longitude: 2,
+        },
+      ],
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])(
+    'updateLocation 은 갱신된 행이 %s 이면 null(없거나 이미 종료)',
+    async (_label, data) => {
+      const { client } = fakeClient({ data, error: null });
+
+      await expect(
+        new SessionsRepository(client).updateLocation(10, locationPatch),
+      ).resolves.toBeNull();
+    },
+  );
+
+  it('updateLocation 은 장소 FK 위반(23503)이면 원문 없이 SessionLocationNotFoundError', async () => {
+    const { client } = fakeClient({
+      data: null,
+      error: {
+        code: '23503',
+        message:
+          'insert or update on table "store_sessions" violates foreign key constraint "store_sessions_location_id_fkey"',
+        details: 'Key (location_id)=(4) is not present in table "locations".',
+      },
+    });
+
+    const error = await new SessionsRepository(client)
+      .updateLocation(10, locationPatch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(SessionLocationNotFoundError);
+    expect((error as Error).message).not.toContain('store_sessions_');
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it('updateLocation 은 알 수 없는 제약의 23503 이면 원문 없이 500', async () => {
+    const { client } = fakeClient({
+      data: null,
+      error: { code: '23503', message: 'other_fkey (secret detail)' },
+    });
+
+    const error = await new SessionsRepository(client)
+      .updateLocation(10, locationPatch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InternalServerErrorException);
+    expect(
+      JSON.stringify((error as InternalServerErrorException).getResponse()),
+    ).not.toContain('secret detail');
+  });
+
   it.each<[string, string, (repo: SessionsRepository) => Promise<unknown>]>([
     ['findById', 'store_sessions', (repo) => repo.findById(10)],
     [
@@ -289,6 +430,11 @@ describe('SessionsRepository', () => {
       (repo) => repo.findByFoodTruckAndDate(3, '2026-12-09'),
     ],
     ['create', 'store_sessions', (repo) => repo.create(input)],
+    [
+      'updateLocation',
+      'store_sessions',
+      (repo) => repo.updateLocation(10, locationPatch),
+    ],
     ['listSessionMenus', 'session_menus', (repo) => repo.listSessionMenus(10)],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',

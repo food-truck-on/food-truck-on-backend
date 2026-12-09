@@ -1,18 +1,32 @@
 import {
+  ConflictException,
   ForbiddenException,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import type { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import type { Location } from '../locations/location.model.js';
+import type { LocationsRepository } from '../locations/locations.repository.js';
+import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
 import type { Menu } from '../menus/menu.model.js';
 import type { MenusRepository } from '../menus/menus.repository.js';
-import type { SessionMenu, StoreSession } from './session.model.js';
+import type {
+  SessionLocationPatch,
+  SessionMenu,
+  StoreSession,
+} from './session.model.js';
+import type { SessionOwnershipService } from './session-ownership.service.js';
 import {
   SessionAlreadyExistsError,
+  SessionLocationNotFoundError,
   type SessionsRepository,
 } from './sessions.repository.js';
-import { SessionsService } from './sessions.service.js';
+import {
+  SESSION_CLOSED_MESSAGE,
+  SessionsService,
+  toHourMinute,
+} from './sessions.service.js';
 
 /** KST 2026-12-09 00:30 (UTC 로는 아직 12-08) */
 const now = new Date('2026-12-08T15:30:00.000Z');
@@ -97,6 +111,8 @@ function setup(
       listSessionMenus,
     } as unknown as SessionsRepository,
     { findActiveByFoodTruck } as unknown as MenusRepository,
+    {} as SessionOwnershipService,
+    {} as LocationsRepository,
   );
   return {
     service,
@@ -265,5 +281,265 @@ describe('SessionsService.getToday', () => {
       NotFoundException,
     );
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+function location(overrides: Partial<Location> = {}): Location {
+  return {
+    id: 4,
+    foodTruckId: 3,
+    name: '행복아파트 정문',
+    address: '행복아파트 정문 앞',
+    latitude: 37.1,
+    longitude: 127.1,
+    createdAt: new Date(),
+    ...overrides,
+  };
+}
+
+const patch: SessionLocationPatch = {
+  locationId: 4,
+  locationLabel: '행복아파트 정문 앞',
+  latitude: 37.1234567,
+  longitude: 127.1234567,
+  openTime: '11:00',
+  closeTime: '20:00',
+};
+
+function setupLocation(
+  options: {
+    owned?: StoreSession | Error;
+    found?: Location | null;
+    updated?: StoreSession | null | Error;
+  } = {},
+) {
+  const assertOwnedSession = vi.fn(async () => {
+    const owned = options.owned ?? session();
+    if (owned instanceof Error) {
+      throw owned;
+    }
+    return owned;
+  });
+  const findInFoodTruck = vi.fn(async () =>
+    options.found === undefined ? location() : options.found,
+  );
+  const updateLocation = vi.fn(
+    async (_id: number, values: SessionLocationPatch) => {
+      const updated = options.updated;
+      if (updated instanceof Error) {
+        throw updated;
+      }
+      if (updated !== undefined) {
+        return updated;
+      }
+      return session({
+        locationId: values.locationId,
+        locationLabel: values.locationLabel,
+        latitude: values.latitude,
+        longitude: values.longitude,
+        openTime: values.openTime ? `${values.openTime}:00` : null,
+        closeTime: values.closeTime ? `${values.closeTime}:00` : null,
+      });
+    },
+  );
+  const service = new SessionsService(
+    {} as FoodTruckOwnershipService,
+    { updateLocation } as unknown as SessionsRepository,
+    {} as MenusRepository,
+    { assertOwnedSession } as unknown as SessionOwnershipService,
+    { findInFoodTruck } as unknown as LocationsRepository,
+  );
+  return { service, assertOwnedSession, findInFoodTruck, updateLocation };
+}
+
+describe('SessionsService.setLocation', () => {
+  it('소유자를 확인하고 그 트럭의 장소인지 본 뒤 본문 값으로 갱신해 HH:mm 시간으로 돌려준다', async () => {
+    const { service, assertOwnedSession, findInFoodTruck, updateLocation } =
+      setupLocation();
+
+    const view = await service.setLocation(10, 7, patch);
+
+    expect(view).toEqual({
+      sessionId: 10,
+      locationLabel: '행복아파트 정문 앞',
+      latitude: 37.1234567,
+      longitude: 127.1234567,
+      openTime: '11:00',
+      closeTime: '20:00',
+    });
+    expect(assertOwnedSession).toHaveBeenCalledWith(10, 7);
+    expect(findInFoodTruck).toHaveBeenCalledWith(3, 4);
+    expect(updateLocation).toHaveBeenCalledWith(10, patch);
+  });
+
+  it('좌표·이름은 장소 값이 아니라 본문 값을 저장한다', async () => {
+    const { service, updateLocation } = setupLocation({
+      found: location({ name: '다른 이름', latitude: 1, longitude: 2 }),
+    });
+
+    await service.setLocation(10, 7, patch);
+
+    expect(updateLocation).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        locationLabel: '행복아파트 정문 앞',
+        latitude: 37.1234567,
+        longitude: 127.1234567,
+      }),
+    );
+  });
+
+  it('open 세션도 바꿀 수 있다(영업 중 이동)', async () => {
+    const { service, updateLocation } = setupLocation({
+      owned: session({ status: 'open' }),
+    });
+
+    await service.setLocation(10, 7, patch);
+
+    expect(updateLocation).toHaveBeenCalled();
+  });
+
+  it('location_id 가 null 이면 장소를 확인하지 않고 null 로 저장한다', async () => {
+    const { service, findInFoodTruck, updateLocation } = setupLocation();
+
+    await service.setLocation(10, 7, { ...patch, locationId: null });
+
+    expect(findInFoodTruck).not.toHaveBeenCalled();
+    expect(updateLocation).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ locationId: null }),
+    );
+  });
+
+  it('시간이 undefined 면 그대로 넘겨(기존 값 유지) 저장된 값을 돌려준다', async () => {
+    const { service, updateLocation } = setupLocation({
+      updated: session({
+        locationLabel: '행복아파트 정문 앞',
+        latitude: 37.1234567,
+        longitude: 127.1234567,
+        openTime: '10:30:00',
+        closeTime: '01:00:00',
+      }),
+    });
+    const keep: SessionLocationPatch = {
+      locationId: null,
+      locationLabel: '행복아파트 정문 앞',
+      latitude: 37.1234567,
+      longitude: 127.1234567,
+    };
+
+    const view = await service.setLocation(10, 7, keep);
+
+    expect(updateLocation).toHaveBeenCalledWith(10, keep);
+    expect(view).toMatchObject({ openTime: '10:30', closeTime: '01:00' });
+  });
+
+  it('시간이 null 이면 비워서 null 로 돌려준다', async () => {
+    const { service, updateLocation } = setupLocation();
+
+    const view = await service.setLocation(10, 7, {
+      ...patch,
+      openTime: null,
+      closeTime: null,
+    });
+
+    expect(updateLocation).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ openTime: null, closeTime: null }),
+    );
+    expect(view).toMatchObject({ openTime: null, closeTime: null });
+  });
+
+  it('closed 세션이면 고정 메시지의 409 이고 장소 확인·갱신을 하지 않는다', async () => {
+    const { service, findInFoodTruck, updateLocation } = setupLocation({
+      owned: session({ status: 'closed' }),
+    });
+
+    const error = await service
+      .setLocation(10, 7, patch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).message).toBe(SESSION_CLOSED_MESSAGE);
+    expect(findInFoodTruck).not.toHaveBeenCalled();
+    expect(updateLocation).not.toHaveBeenCalled();
+  });
+
+  it('장소가 없거나 다른 트럭의 장소면 고정 메시지의 404 이고 갱신하지 않는다', async () => {
+    const { service, updateLocation } = setupLocation({ found: null });
+
+    const error = await service
+      .setLocation(10, 7, patch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as NotFoundException).message).toBe(
+      LOCATION_NOT_FOUND_MESSAGE,
+    );
+    expect(updateLocation).not.toHaveBeenCalled();
+  });
+
+  it('갱신된 행이 없으면(확인 뒤 종료됨) 409', async () => {
+    const { service } = setupLocation({ updated: null });
+
+    const error = await service
+      .setLocation(10, 7, patch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).message).toBe(SESSION_CLOSED_MESSAGE);
+  });
+
+  it('확인 뒤 장소가 지워져 FK 를 위반하면(SessionLocationNotFoundError) 404', async () => {
+    const { service } = setupLocation({
+      updated: new SessionLocationNotFoundError(),
+    });
+
+    const error = await service
+      .setLocation(10, 7, patch)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as NotFoundException).message).toBe(
+      LOCATION_NOT_FOUND_MESSAGE,
+    );
+  });
+
+  it('갱신 중 다른 오류(500)는 그대로 전파한다', async () => {
+    const { service } = setupLocation({
+      updated: new InternalServerErrorException(),
+    });
+
+    await expect(service.setLocation(10, 7, patch)).rejects.toBeInstanceOf(
+      InternalServerErrorException,
+    );
+  });
+
+  it.each<[string, Error]>([
+    ['403', new ForbiddenException()],
+    ['404', new NotFoundException()],
+  ])(
+    '세션 소유자 확인이 %s 이면 장소 확인·갱신을 하지 않는다',
+    async (_label, failure) => {
+      const { service, findInFoodTruck, updateLocation } = setupLocation({
+        owned: failure,
+      });
+
+      await expect(service.setLocation(10, 7, patch)).rejects.toBe(failure);
+      expect(findInFoodTruck).not.toHaveBeenCalled();
+      expect(updateLocation).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('toHourMinute', () => {
+  it.each<[string | null, string | null]>([
+    ['11:00:00', '11:00'],
+    ['00:05:00', '00:05'],
+    ['23:59:59', '23:59'],
+    ['09:30', '09:30'],
+    [null, null],
+  ])('%s → %s', (input, expected) => {
+    expect(toHourMinute(input)).toBe(expected);
   });
 });

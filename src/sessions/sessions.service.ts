@@ -1,16 +1,29 @@
 import {
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { todayKst } from '../common/time/kst.js';
 import { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import { LocationsRepository } from '../locations/locations.repository.js';
+import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
 import { MenusRepository } from '../menus/menus.repository.js';
-import type { StoreSession, StoreSessionStatus } from './session.model.js';
+import type {
+  SessionLocationPatch,
+  StoreSession,
+  StoreSessionStatus,
+} from './session.model.js';
+import { SessionOwnershipService } from './session-ownership.service.js';
 import {
   SessionAlreadyExistsError,
+  SessionLocationNotFoundError,
   SessionsRepository,
 } from './sessions.repository.js';
+
+export const SESSION_CLOSED_MESSAGE =
+  '영업이 종료된 세션은 위치를 바꿀 수 없습니다.';
 
 /** 오늘 세션 화면의 메뉴 한 줄 */
 export interface TodaySessionMenuView {
@@ -31,8 +44,23 @@ export interface TodaySessionView {
   menus: TodaySessionMenuView[];
 }
 
+/** 세션 위치 설정 결과 (LOCATION-4). 시간은 `HH:mm` 또는 null. */
+export interface SessionLocationView {
+  sessionId: number;
+  locationLabel: string;
+  latitude: number;
+  longitude: number;
+  openTime: string | null;
+  closeTime: string | null;
+}
+
+/** DB `time`(`HH:mm:ss`)을 `HH:mm` 으로 자른다. null 이면 null. */
+export function toHourMinute(value: string | null): string | null {
+  return value === null ? null : value.slice(0, 5);
+}
+
 /**
- * 영업 세션 (STORE-SESSION-1).
+ * 영업 세션 (STORE-SESSION-1, LOCATION-4).
  * `now` 는 오늘 날짜(KST) 계산에 쓰는 현재 시각이다(테스트에서 고정한다).
  */
 @Injectable()
@@ -43,6 +71,8 @@ export class SessionsService {
     private readonly ownership: FoodTruckOwnershipService,
     private readonly sessions: SessionsRepository,
     private readonly menus: MenusRepository,
+    private readonly sessionOwnership: SessionOwnershipService,
+    private readonly locations: LocationsRepository,
   ) {}
 
   /**
@@ -64,6 +94,55 @@ export class SessionsService {
       locationLabel: session.locationLabel,
       menuCount: menus.length,
       menus,
+    };
+  }
+
+  /**
+   * LOCATION-4. 세션 소유자를 확인하고(없음 404, 남의 것 403) 위치·영업 시간을 바꾼다.
+   * - `closed` 세션이면 409. `preparing`·`open` 은 바꿀 수 있다(영업 중 이동).
+   * - `locationId` 가 있으면 그 세션 트럭의 장소여야 한다(아니면 404). 좌표·이름은 본문 값을 저장한다.
+   * - 확인 뒤 다른 요청이 세션을 종료해 갱신된 행이 없으면 409.
+   */
+  async setLocation(
+    sessionId: number,
+    ownerId: number,
+    patch: SessionLocationPatch,
+  ): Promise<SessionLocationView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
+    );
+    if (session.status === 'closed') {
+      throw new ConflictException(SESSION_CLOSED_MESSAGE);
+    }
+    if (patch.locationId !== null) {
+      const location = await this.locations.findInFoodTruck(
+        session.foodTruckId,
+        patch.locationId,
+      );
+      if (!location) {
+        throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
+      }
+    }
+    let updated: StoreSession | null;
+    try {
+      updated = await this.sessions.updateLocation(sessionId, patch);
+    } catch (error) {
+      if (error instanceof SessionLocationNotFoundError) {
+        throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
+      }
+      throw error;
+    }
+    if (!updated) {
+      throw new ConflictException(SESSION_CLOSED_MESSAGE);
+    }
+    return {
+      sessionId: updated.id,
+      locationLabel: updated.locationLabel ?? patch.locationLabel,
+      latitude: updated.latitude ?? patch.latitude,
+      longitude: updated.longitude ?? patch.longitude,
+      openTime: toHourMinute(updated.openTime),
+      closeTime: toHourMinute(updated.closeTime),
     };
   }
 

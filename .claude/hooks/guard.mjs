@@ -3,11 +3,11 @@
  * PreToolUse 가드 훅 — CLAUDE.md 4·5번과 docs/BRANCH_CONVENTION.md 를 강제한다.
  *
  *  1) git commit  : 보호 브랜치(main·develop) 직접 커밋 차단, 브랜치명·커밋 메시지 컨벤션,
- *                   .env 커밋 차단, 코드가 바뀌었으면 lint·test 통과 시에만 허용
+ *                   .env 커밋 차단, 코드가 바뀌었으면 typecheck·lint·test 통과 시에만 허용
  *  2) git push    : main·develop 으로 직접 푸시 차단
  *  3) gh pr merge : PR 대상 브랜치 규칙, 머지 방식(--merge), 배포 PR 의 develop 삭제 방지,
  *                   Draft·충돌, 평가 에이전트 PASS 판정,
- *                   평가한 커밋 고정(--match-head-commit), 로컬 lint·test 재실행
+ *                   평가한 커밋 고정(--match-head-commit), 로컬 typecheck·lint·test 재실행
  *                   gh api / GraphQL 로 직접 머지하는 우회도 막는다
  *                   GitHub CI 체크(외부 앱 체크 포함)는 보지 않는다(CLAUDE.md 5번 "MERGE할 때 CI 여부는 평가에서 제외")
  *  4) Edit/Write  : node_modules, .env 수정 차단
@@ -31,7 +31,7 @@ const TYPES = 'feat|fix|refactor|docs|test|chore';
 const BRANCH_RE = new RegExp(`^(${TYPES})/[a-z0-9]+(-[a-z0-9]+)*$`);
 // 커밋 메시지 첫 줄: type(기능명):작업내용
 const COMMIT_RE = new RegExp(`^(${TYPES})\\([^()\\s][^()]*\\):\\s?\\S`);
-// 이 경로가 바뀌었을 때만 lint·test 를 돌린다(문서·하네스만 바꾼 커밋은 빠르게 통과)
+// 이 경로가 바뀌었을 때만 typecheck·lint·test 를 돌린다(문서·하네스만 바꾼 커밋은 빠르게 통과)
 const CODE_RE = /^(src\/|test\/|package(-lock)?\.json$|tsconfig.*\.json$|nest-cli\.json$|vitest.*\.ts$|\.oxlintrc|\.prettierrc)/;
 
 // ---------- 명령 감지 패턴 ----------
@@ -87,7 +87,7 @@ export function normalize(cmd, tool) {
 // ---------- 품질 게이트 (테스트 & 린트) ----------
 
 /**
- * package.json 스크립트를 그대로 실행한다(문서의 `npm run lint` / `npm test` / `npm run test:e2e` 와 동일).
+ * package.json 스크립트를 그대로 실행한다(문서의 `npm run typecheck` / `npm run lint` / `npm test` / `npm run test:e2e` 와 동일).
  * 뼈대가 아직 없으면(package.json 없음) 검사할 코드가 없으므로 통과. 테스트 파일이 없어 실패하면 그대로 실패다.
  */
 export function gateSteps() {
@@ -96,6 +96,7 @@ export function gateSteps() {
   let scripts = {};
   try { scripts = JSON.parse(readFileSync(pkgPath, 'utf8')).scripts || {}; } catch { block('package.json 을 해석할 수 없다.'); }
   const steps = [];
+  if (scripts.typecheck) steps.push(['typecheck', 'npm run typecheck']);
   if (scripts.lint) steps.push(['lint', 'npm run lint']);
   if (scripts.test) steps.push(['test', 'npm test']);
   if (scripts['test:e2e']) steps.push(['test:e2e', 'npm run test:e2e']);

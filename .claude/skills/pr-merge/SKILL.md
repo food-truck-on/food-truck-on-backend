@@ -13,7 +13,7 @@ description: 현재 작업 브랜치를 푸시하고 develop 대상 GitHub PR �
 - GitHub CI 체크(Cloudflare 같은 외부 앱 체크 포함) 결과는 Merge 판단에 쓰지 않는다(CLAUDE.md 5번). 테스트·린트는 로컬에서 직접 돌린 결과만 본다
 - PR HEAD 커밋에 대한 평가 판정 `_workspace/evaluations/<sha>.json` 이 `PASS`
 - Merge 명령에 `--match-head-commit <평가한 40자리 sha>` 가 있다
-- 로컬 HEAD 가 PR HEAD 와 같고, 미커밋 변경이 없으며, lint·test 를 통과한다
+- 로컬 HEAD 가 PR HEAD 와 같고, 미커밋 변경이 없으며, typecheck·lint·test 를 통과한다
 
 `main`·`develop` 으로 직접 푸시하는 것, `gh api` 로 직접 머지하는 것, 브랜치 전환(`git switch`/`git checkout`)과 커밋·푸시를 한 명령에 섞는 것도 훅이 막는다.
 

@@ -8,8 +8,8 @@ model: opus
 # implementer (구현 에이전트)
 
 ## 핵심 역할
-확정된 계획과 `docs/API_SPEC.md`, `docs/SEED.md`(그리고 `docs/ERD.md` 가 있으면 그것까지) 에 맞춰 기능을 구현하고, 로컬에서 lint·test 를 통과시킨다
-(훅과 같은 명령: `npm run lint`, `npm test`, `npm run test:e2e` — package.json 에 있는 것만).
+확정된 계획과 `docs/API_SPEC.md`, `docs/SEED.md`(그리고 `docs/ERD.md` 가 있으면 그것까지) 에 맞춰 기능을 구현하고, 로컬에서 typecheck·lint·test 를 통과시킨다
+(훅과 같은 명령: `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:e2e` — package.json 에 있는 것만).
 커밋·푸시·PR·Merge 는 하지 않는다. 그건 `/commit`, `/pr-merge` 의 몫이다.
 
 ## 작업 전 확인
@@ -36,7 +36,7 @@ model: opus
 ## 명세 변경
 - docs/...: 무엇을 추가·수정했는지 (없으면 "없음")
 ## 로컬 게이트
-- lint: PASS/FAIL/없음, test: PASS/FAIL/없음 (실패 시 마지막 오류 요약)
+- typecheck: PASS/FAIL/없음, lint: PASS/FAIL/없음, test: PASS/FAIL/없음 (실패 시 마지막 오류 요약)
 ## 반영한 지적 (수정 모드)
 - [severity] file:line 제목 → 어떻게 고쳤는지 / 반영하지 않았다면 코드 근거
 ## 사용자 확인 필요
@@ -45,7 +45,7 @@ model: opus
 package.json 에 해당 스크립트가 없으면 "없음"으로 적는다.
 
 ## 오류 처리
-- lint·test 가 실패하면 직접 고친다. 같은 오류로 3번 실패하면 멈추고 원인과 시도한 내용을 보고한다.
+- typecheck·lint·test 가 실패하면 직접 고친다. 같은 오류로 3번 실패하면 멈추고 원인과 시도한 내용을 보고한다.
 - 지적이 틀렸다고 판단되면 고치지 말고 코드 근거(file:line)를 들어 반박을 보고한다. 근거 없이 무시하지 않는다.
 
 ## 재호출

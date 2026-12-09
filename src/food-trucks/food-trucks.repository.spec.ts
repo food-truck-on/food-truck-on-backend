@@ -71,6 +71,26 @@ describe('FoodTrucksRepository', () => {
     expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
   });
 
+  it('findById 는 id 로 조회해 도메인 모델로 바꾼다', async () => {
+    const { client, calls } = fakeClient({ data: row, error: null });
+
+    const foodTruck = await new FoodTrucksRepository(client).findById(1);
+
+    expect(foodTruck?.id).toBe(1);
+    expect(foodTruck?.ownerId).toBe(7);
+    expect(calls).toContainEqual({ method: 'from', args: ['food_trucks'] });
+    expect(calls).toContainEqual({ method: 'eq', args: ['id', 1] });
+    expect(calls.some((c) => c.method === 'maybeSingle')).toBe(true);
+  });
+
+  it('findById 는 행이 없으면 null', async () => {
+    const { client } = fakeClient({ data: null, error: null });
+
+    await expect(
+      new FoodTrucksRepository(client).findById(1),
+    ).resolves.toBeNull();
+  });
+
   it('findByOwnerId 는 행이 없으면 null', async () => {
     const { client } = fakeClient({ data: null, error: null });
 
@@ -240,6 +260,7 @@ describe('FoodTrucksRepository', () => {
   });
 
   it.each<[string, (repo: FoodTrucksRepository) => Promise<unknown>]>([
+    ['findById', (repo) => repo.findById(1)],
     ['findByOwnerId', (repo) => repo.findByOwnerId(1)],
     ['create', (repo) => repo.create(input)],
     ['findTodaySession', (repo) => repo.findTodaySession(1, '2026-12-08')],

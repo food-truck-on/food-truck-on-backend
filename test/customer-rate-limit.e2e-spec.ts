@@ -43,7 +43,7 @@ async function createApp(trustProxyHops: number): Promise<INestApplication> {
     .compile();
 
   const app = moduleRef.createNestApplication();
-  setupApp(app, { trustProxyHops });
+  setupApp(app, { trustProxyHops, swaggerEnabled: true });
   await app.init();
   return app;
 }

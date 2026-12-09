@@ -11,6 +11,7 @@ async function bootstrap() {
   setupApp(app, {
     trustProxyHops: config.get('TRUST_PROXY_HOPS', { infer: true }),
     corsOrigins: config.get('CORS_ORIGINS', { infer: true }),
+    swaggerEnabled: config.get('SWAGGER_ENABLED', { infer: true }),
   });
   await app.listen(config.get('PORT', { infer: true }));
 }

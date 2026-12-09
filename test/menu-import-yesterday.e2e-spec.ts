@@ -196,7 +196,7 @@ describe('MENU-5 어제 메뉴 가져오기 (e2e)', () => {
       .compile();
 
     app = moduleRef.createNestApplication();
-    setupApp(app);
+    setupApp(app, { swaggerEnabled: true });
     await app.init();
   });
 

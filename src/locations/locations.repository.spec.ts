@@ -1,5 +1,6 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { MockInstance } from 'vitest';
 import {
   LocationsRepository,
   type LocationRow,
@@ -57,11 +58,12 @@ const input = {
 };
 
 describe('LocationsRepository', () => {
-  let logError: ReturnType<typeof vi.fn>;
+  let logError: MockInstance<Logger['error']>;
 
   beforeEach(() => {
-    logError = vi.fn();
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(logError);
+    logError = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
   });
 
   afterEach(() => {

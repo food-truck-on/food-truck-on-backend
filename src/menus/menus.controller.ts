@@ -12,6 +12,7 @@ import {
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiInternalServerErrorResponse,
@@ -31,8 +32,13 @@ import { PositiveIntParam } from '../common/decorators/positive-int-param.decora
 import type { User } from '../users/user.model.js';
 import { CreateMenuRequestDto } from './dto/create-menu-request.dto.js';
 import { MenuResponseDto } from './dto/menu-response.dto.js';
+import { MenuSoldOutResponseDto } from './dto/menu-sold-out-response.dto.js';
 import { UpdateMenuRequestDto } from './dto/update-menu-request.dto.js';
-import { MenusService, type MenuView } from './menus.service.js';
+import {
+  MenusService,
+  type MenuSoldOutView,
+  type MenuView,
+} from './menus.service.js';
 
 const UNAUTHORIZED_DESCRIPTION = 'access_token 이 없거나 만료·무효';
 const FORBIDDEN_DESCRIPTION = '다른 사장님의 푸드트럭';
@@ -55,6 +61,15 @@ function toResponse(menu: MenuView): MenuResponseDto {
     price: menu.price,
     is_sold_out: menu.isSoldOut,
     is_active: menu.isActive,
+  };
+}
+
+function toSoldOutResponse(menu: MenuSoldOutView): MenuSoldOutResponseDto {
+  return {
+    id: menu.id,
+    name: menu.name,
+    is_sold_out: menu.isSoldOut,
+    sold_out_date: menu.soldOutDate,
   };
 }
 
@@ -190,6 +205,55 @@ export class MenusController {
       isActive: body.is_active,
     });
     return toResponse(menu);
+  }
+
+  @Put(':menuId/sold-out')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '메뉴 품절 토글 (MENU-6)',
+    description:
+      '본문 없음. 오늘(KST) 품절이면 해제하고, 아니면(품절 아님·어제 이전 품절) 오늘 품절로 바꾼다. 그 사이 다른 요청이 품절 상태를 먼저 바꿨으면 409.',
+  })
+  @ApiParam(MENU_ID_PARAM)
+  @ApiOkResponse({ type: MenuSoldOutResponseDto, description: '토글 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'foodTruckId·menuId 가 양의 정수가 아님',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: UNAUTHORIZED_DESCRIPTION,
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: FORBIDDEN_DESCRIPTION,
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '푸드트럭이 없거나, 그 트럭의 메뉴가 아니거나 없음',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description:
+      '메뉴를 읽은 뒤 다른 요청이 품절 상태를 먼저 바꿨거나 메뉴가 지워짐 (다시 시도)',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: INTERNAL_DESCRIPTION,
+  })
+  async toggleSoldOut(
+    @CurrentUser() user: User,
+    @PositiveIntParam('foodTruckId')
+    foodTruckId: number,
+    @PositiveIntParam('menuId')
+    menuId: number,
+  ): Promise<MenuSoldOutResponseDto> {
+    const menu = await this.menusService.toggleSoldOut(
+      foodTruckId,
+      user.id,
+      menuId,
+    );
+    return toSoldOutResponse(menu);
   }
 
   @Delete(':menuId')

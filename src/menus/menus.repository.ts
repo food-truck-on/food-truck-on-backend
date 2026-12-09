@@ -109,6 +109,50 @@ export class MenusRepository {
     return row ? toMenu(row) : null;
   }
 
+  /** 트럭의 메뉴 하나. 없으면(없는 id 이거나 다른 트럭의 메뉴) null. */
+  async findInFoodTruck(
+    foodTruckId: number,
+    menuId: number,
+  ): Promise<Menu | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .select('*')
+      .eq('id', menuId)
+      .eq('food_truck_id', foodTruckId);
+    if (error) {
+      throw this.fail('findInFoodTruck', error);
+    }
+    const [row] = (data ?? []) as MenuRow[];
+    return row ? toMenu(row) : null;
+  }
+
+  /**
+   * 품절 토글(MENU-6)용 조건부 갱신. `sold_out_date` 가 아직 `expected` 일 때만 `next` 로 바꾼다.
+   * 바꾼 메뉴를 돌려주고, 0행이면(그 사이 다른 요청이 값을 바꿨거나 메뉴가 사라짐) null.
+   */
+  async toggleSoldOut(
+    foodTruckId: number,
+    menuId: number,
+    expected: string | null,
+    next: string | null,
+  ): Promise<Menu | null> {
+    const query = this.client
+      .from(TABLE)
+      .update({ sold_out_date: next })
+      .eq('id', menuId)
+      .eq('food_truck_id', foodTruckId);
+    const guarded =
+      expected === null
+        ? query.is('sold_out_date', null)
+        : query.eq('sold_out_date', expected);
+    const { data, error } = await guarded.select('*');
+    if (error) {
+      throw this.fail('toggleSoldOut', error);
+    }
+    const [row] = (data ?? []) as MenuRow[];
+    return row ? toMenu(row) : null;
+  }
+
   /**
    * 트럭의 메뉴 하나를 지운다. 지운 행이 있으면 true, 없으면(없는 id 이거나 다른 트럭의 메뉴) false.
    * 지난 영업 세션의 메뉴 스냅샷(`session_menus`)은 FK(on delete set null)로 menu_id 만 null 이 되고 이름·가격은 남는다.

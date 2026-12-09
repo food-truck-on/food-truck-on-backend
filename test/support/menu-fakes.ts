@@ -54,6 +54,34 @@ export class InMemoryMenusRepository {
     return Promise.resolve({ ...updated });
   }
 
+  findInFoodTruck(foodTruckId: number, menuId: number): Promise<Menu | null> {
+    const menu = this.menus.get(menuId);
+    if (!menu || menu.foodTruckId !== foodTruckId) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve({ ...menu });
+  }
+
+  /** 실제 저장소처럼 `soldOutDate` 가 아직 `expected` 일 때만 바꾼다(아니면 null = 0행). */
+  toggleSoldOut(
+    foodTruckId: number,
+    menuId: number,
+    expected: string | null,
+    next: string | null,
+  ): Promise<Menu | null> {
+    const menu = this.menus.get(menuId);
+    if (
+      !menu ||
+      menu.foodTruckId !== foodTruckId ||
+      menu.soldOutDate !== expected
+    ) {
+      return Promise.resolve(null);
+    }
+    const updated: Menu = { ...menu, soldOutDate: next, updatedAt: new Date() };
+    this.menus.set(menuId, updated);
+    return Promise.resolve({ ...updated });
+  }
+
   deleteInFoodTruck(foodTruckId: number, menuId: number): Promise<boolean> {
     const menu = this.menus.get(menuId);
     if (!menu || menu.foodTruckId !== foodTruckId) {

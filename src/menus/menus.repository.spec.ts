@@ -18,6 +18,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
     'update',
     'delete',
     'eq',
+    'is',
     'order',
     'single',
   ]) {
@@ -213,6 +214,98 @@ describe('MenusRepository', () => {
     ).resolves.toBeNull();
   });
 
+  it('findInFoodTruck 은 id 와 food_truck_id 조건으로 메뉴 하나를 조회한다', async () => {
+    const { client, calls } = fakeClient({
+      data: [{ ...row, sold_out_date: '2026-12-09' }],
+      error: null,
+    });
+
+    const menu = await new MenusRepository(client).findInFoodTruck(3, 1);
+
+    expect(menu).toMatchObject({
+      id: 1,
+      foodTruckId: 3,
+      soldOutDate: '2026-12-09',
+    });
+    expect(calls).toEqual([
+      { method: 'from', args: ['menus'] },
+      { method: 'select', args: ['*'] },
+      { method: 'eq', args: ['id', 1] },
+      { method: 'eq', args: ['food_truck_id', 3] },
+    ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('findInFoodTruck 은 결과가 %s 이면 null', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new MenusRepository(client).findInFoodTruck(3, 1),
+    ).resolves.toBeNull();
+  });
+
+  it('toggleSoldOut 은 expected 가 null 이면 sold_out_date IS NULL 조건으로 갱신한다', async () => {
+    const { client, calls } = fakeClient({
+      data: [{ ...row, sold_out_date: '2026-12-09' }],
+      error: null,
+    });
+
+    const menu = await new MenusRepository(client).toggleSoldOut(
+      3,
+      1,
+      null,
+      '2026-12-09',
+    );
+
+    expect(menu).toMatchObject({ id: 1, soldOutDate: '2026-12-09' });
+    expect(calls).toEqual([
+      { method: 'from', args: ['menus'] },
+      { method: 'update', args: [{ sold_out_date: '2026-12-09' }] },
+      { method: 'eq', args: ['id', 1] },
+      { method: 'eq', args: ['food_truck_id', 3] },
+      { method: 'is', args: ['sold_out_date', null] },
+      { method: 'select', args: ['*'] },
+    ]);
+  });
+
+  it('toggleSoldOut 은 expected 가 날짜면 sold_out_date = expected 조건으로 갱신한다', async () => {
+    const { client, calls } = fakeClient({ data: [row], error: null });
+
+    const menu = await new MenusRepository(client).toggleSoldOut(
+      3,
+      1,
+      '2026-12-09',
+      null,
+    );
+
+    expect(menu).toMatchObject({ id: 1, soldOutDate: null });
+    expect(calls).toEqual([
+      { method: 'from', args: ['menus'] },
+      { method: 'update', args: [{ sold_out_date: null }] },
+      { method: 'eq', args: ['id', 1] },
+      { method: 'eq', args: ['food_truck_id', 3] },
+      { method: 'eq', args: ['sold_out_date', '2026-12-09'] },
+      { method: 'select', args: ['*'] },
+    ]);
+    expect(calls.some((c) => c.method === 'is')).toBe(false);
+  });
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])(
+    'toggleSoldOut 은 바뀐 행이 %s 이면(조건 불일치) null',
+    async (_label, data) => {
+      const { client } = fakeClient({ data, error: null });
+
+      await expect(
+        new MenusRepository(client).toggleSoldOut(3, 1, null, '2026-12-09'),
+      ).resolves.toBeNull();
+    },
+  );
+
   it('deleteInFoodTruck 은 id 와 food_truck_id 로 지우고 지운 행이 있으면 true', async () => {
     const { client, calls } = fakeClient({ data: [{ id: 5 }], error: null });
 
@@ -250,6 +343,11 @@ describe('MenusRepository', () => {
     ],
     ['updateInFoodTruck', (repo) => repo.updateInFoodTruck(3, 1, patch)],
     ['deleteInFoodTruck', (repo) => repo.deleteInFoodTruck(3, 5)],
+    ['findInFoodTruck', (repo) => repo.findInFoodTruck(3, 1)],
+    [
+      'toggleSoldOut',
+      (repo) => repo.toggleSoldOut(3, 1, '2026-12-08', '2026-12-09'),
+    ],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
     async (_name, run) => {

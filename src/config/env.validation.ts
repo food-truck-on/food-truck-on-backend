@@ -34,6 +34,11 @@ export interface EnvironmentVariables {
   VAPID_PRIVATE_KEY: string;
   /** 웹 푸시 VAPID subject(푸시 서비스가 연락할 곳). `mailto:` 주소 또는 https URL */
   VAPID_SUBJECT: string;
+  /**
+   * 브라우저에서 API 를 부를 수 있는 프론트 출처(origin) 목록. 쉼표로 구분한 값을 배열로 바꾼다.
+   * 각 항목은 경로·끝 슬래시·쿼리 없는 http·https 출처(예: `https://food-truck-on.example`)여야 하고 `*` 는 받지 않는다.
+   */
+  CORS_ORIGINS: string[];
 }
 
 const DEFAULT_PORT = 3000;
@@ -162,6 +167,38 @@ function parseVapidSubject(config: Record<string, unknown>): string {
   return value;
 }
 
+/**
+ * CORS 허용 출처 목록. 쉼표로 나누고 앞뒤 공백을 지우며 빈 항목은 버린다(1개 이상 필요).
+ * 각 항목은 `new URL(v).origin === v` 인 http·https 출처여야 한다. 오류 메시지에 값을 넣지 않는다.
+ */
+function parseCorsOrigins(config: Record<string, unknown>): string[] {
+  const raw = requireString(config, 'CORS_ORIGINS');
+  const origins = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item !== '');
+  if (origins.length === 0) {
+    throw new Error('환경 변수 CORS_ORIGINS 가 설정되지 않았습니다.');
+  }
+  const message =
+    '환경 변수 CORS_ORIGINS 는 쉼표로 구분한 http·https 출처(경로·끝 슬래시 없음, 예: https://food-truck-on.example)여야 하며 * 는 쓸 수 없습니다.';
+  for (const origin of origins) {
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error(message);
+    }
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.origin !== origin
+    ) {
+      throw new Error(message);
+    }
+  }
+  return origins;
+}
+
 function parsePort(value: unknown): number {
   if (value === undefined || value === '') {
     return DEFAULT_PORT;
@@ -260,5 +297,6 @@ export function validate(
     VAPID_PUBLIC_KEY: vapid.publicKey,
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: parseVapidSubject(config),
+    CORS_ORIGINS: parseCorsOrigins(config),
   };
 }

@@ -47,6 +47,7 @@
 - `refresh_token`은 JWT가 아닌 무작위 문자열이고 기본 만료는 **14일**(`REFRESH_TOKEN_TTL_DAYS`)이다. 서버는 원문 대신 SHA-256 해시만 저장하며, 사용자당 하나만 유효하다.
 - 소셜 로그인(AUTH-1)에는 환경 변수 `KAKAO_CLIENT_ID`·`KAKAO_CLIENT_SECRET`·`GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`OAUTH_REDIRECT_URI`(http·https URL)가 필요하며, 비어 있으면 서버가 기동하지 않는다.
 - 로그아웃해도 이미 발급된 `access_token`은 만료될 때까지 유효하다. 로그아웃은 `refresh_token`만 무효화한다.
+- 브라우저 호출(CORS)은 환경 변수 `CORS_ORIGINS`(쉼표로 구분한 프론트 출처, 필수)에 있는 출처만 허용한다. 허용 메서드는 `GET`·`POST`·`PUT`·`DELETE`, 허용 요청 헤더는 `Authorization`·`Content-Type`, 브라우저에 노출하는 응답 헤더는 `Retry-After`·`X-RateLimit-Limit`·`X-RateLimit-Remaining`·`X-RateLimit-Reset` 이며 쿠키(credentials)는 쓰지 않는다.
 - 실패 응답은 공통 형식을 따른다. 프론트는 `error.code`로 상황을 구분한다.
 
 ```json

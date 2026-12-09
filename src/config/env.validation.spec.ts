@@ -16,6 +16,7 @@ describe('validate (환경 변수 검증)', () => {
     VAPID_PUBLIC_KEY: vapid.publicKey,
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: 'mailto:admin@example.com',
+    CORS_ORIGINS: 'http://localhost:5173',
   };
 
   it('필수 값이 있으면 통과하고 선택 값의 기본값을 채운다', () => {
@@ -47,6 +48,7 @@ describe('validate (환경 변수 검증)', () => {
     'VAPID_PUBLIC_KEY',
     'VAPID_PRIVATE_KEY',
     'VAPID_SUBJECT',
+    'CORS_ORIGINS',
   ])('%s 가 없으면 에러를 던진다', (key) => {
     const config: Record<string, unknown> = { ...base };
     delete config[key];
@@ -291,6 +293,72 @@ describe('validate (환경 변수 검증)', () => {
       expect(() => validate({ ...base, VAPID_SUBJECT: subject })).toThrow(
         'VAPID_SUBJECT',
       );
+    });
+  });
+
+  describe('CORS_ORIGINS', () => {
+    it('출처 하나를 배열로 담는다', () => {
+      expect(validate({ ...base }).CORS_ORIGINS).toEqual([
+        'http://localhost:5173',
+      ]);
+    });
+
+    it('쉼표로 구분한 여러 출처를 받고 앞뒤 공백·빈 항목을 지운다', () => {
+      expect(
+        validate({
+          ...base,
+          CORS_ORIGINS:
+            ' https://food-truck-on.example , http://localhost:5173,,https://admin.food-truck-on.example:8443 ',
+        }).CORS_ORIGINS,
+      ).toEqual([
+        'https://food-truck-on.example',
+        'http://localhost:5173',
+        'https://admin.food-truck-on.example:8443',
+      ]);
+    });
+
+    it.each(['', '   ', ',', ' , , '])(
+      'CORS_ORIGINS 가 빈 값(%j)이면 에러를 던진다',
+      (value) => {
+        expect(() => validate({ ...base, CORS_ORIGINS: value })).toThrow(
+          'CORS_ORIGINS',
+        );
+      },
+    );
+
+    it.each([
+      ['*', '*'],
+      ['* 섞임', 'https://food-truck-on.example,*'],
+      ['경로 포함', 'https://food-truck-on.example/app'],
+      ['끝 슬래시', 'https://food-truck-on.example/'],
+      ['쿼리 포함', 'https://food-truck-on.example?x=1'],
+      ['ftp', 'ftp://food-truck-on.example'],
+      ['잘못된 URL', 'not a url'],
+      ['스킴 없음', 'food-truck-on.example'],
+      ['대문자 호스트', 'https://FOO.example'],
+      ['기본 포트(:443)', 'https://x.example:443'],
+      ['한글 IDN(punycode 아님)', 'https://한글.example'],
+    ])('CORS_ORIGINS 가 %s 면 에러를 던진다', (_label, value) => {
+      expect(() => validate({ ...base, CORS_ORIGINS: value })).toThrow(
+        'CORS_ORIGINS',
+      );
+    });
+
+    it('오류 메시지에 값을 담지 않는다', () => {
+      const bad = 'https://secret-staging.food-truck-on.example/path';
+      let message = '';
+      try {
+        validate({
+          ...base,
+          CORS_ORIGINS: `http://localhost:5173,${bad}`,
+        });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toContain('CORS_ORIGINS');
+      expect(message).not.toContain('secret-staging');
+      expect(message).not.toContain('localhost:5173');
     });
   });
 });

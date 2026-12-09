@@ -5,10 +5,13 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { BoundingBox } from '../common/geo/distance.js';
 import { SUPABASE_CLIENT } from '../database/supabase.constants.js';
 import type {
   NearbyArea,
+  NearbyTarget,
   PushSubscriptionInput,
+  PushTarget,
 } from './notification.model.js';
 
 export const PUSH_SUBSCRIPTIONS_TABLE = 'push_subscriptions';
@@ -23,6 +26,59 @@ interface SupabaseErrorLike {
 
 interface IdRow {
   id: number;
+}
+
+/**
+ * 오픈 알림 대상 조회 한 번의 최대 행 수(트럭 구독·주변 후보 각각).
+ * 넘침 확인용으로 한 개 더(limit 1000) 받는데, Supabase PostgREST 기본 max_rows 가 1000 이라 999 로 둔다
+ * (CUSTOMER-1 후보 조회와 같은 이유). 넘으면 일부가 빠질 수 있어 경고 로그를 남긴다.
+ */
+export const OPEN_NOTIFICATION_MAX_TARGETS = 999;
+
+/** 브라우저 구독 임베드 컬럼(발송에 필요한 값만) */
+const PUSH_TARGET_EMBED = 'push_subscriptions(id, endpoint, p256dh, auth)';
+
+/** 트럭 구독 → 브라우저 구독 임베드(`truck_open_subscriptions.push_subscription_id → push_subscriptions.id`, 다대일) */
+export const TRUCK_TARGET_COLUMNS = `push_subscription_id, ${PUSH_TARGET_EMBED}`;
+
+/** 주변 구독 지점·반경 + 브라우저 구독 임베드 */
+export const NEARBY_TARGET_COLUMNS = `push_subscription_id, latitude, longitude, radius_m, ${PUSH_TARGET_EMBED}`;
+
+interface PushTargetRow {
+  id: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/** 다대일 임베드는 객체(또는 null)지만, 타입 추론 차이로 배열로 올 때도 받아 준다. */
+type EmbeddedPushTarget = PushTargetRow | PushTargetRow[] | null;
+
+interface TruckTargetRow {
+  push_subscription_id: number;
+  push_subscriptions: EmbeddedPushTarget;
+}
+
+/** latitude·longitude 는 numeric(10, 7) 이라 PostgREST 가 문자열로 줄 수도 있다. */
+interface NearbyTargetRow {
+  push_subscription_id: number;
+  latitude: number | string;
+  longitude: number | string;
+  radius_m: number | string;
+  push_subscriptions: EmbeddedPushTarget;
+}
+
+function toPushTarget(embedded: EmbeddedPushTarget): PushTarget | null {
+  const row = Array.isArray(embedded) ? (embedded[0] ?? null) : embedded;
+  if (!row) {
+    return null;
+  }
+  return {
+    id: Number(row.id),
+    endpoint: row.endpoint,
+    p256dh: row.p256dh,
+    auth: row.auth,
+  };
 }
 
 /**
@@ -227,6 +283,100 @@ export class NotificationsRepository {
       throw this.fail(
         NEARBY_OPEN_SUBSCRIPTIONS_TABLE,
         'deleteNearbySubscription',
+        error,
+      );
+    }
+  }
+
+  /**
+   * 트럭 오픈 알림 대상: 이 트럭을 구독한 브라우저 구독(endpoint·키). 구독 id 오름차순.
+   * 최대 `OPEN_NOTIFICATION_MAX_TARGETS` 개. 넘으면 경고 로그를 남기고 자른다(한 개 더 받아 넘침을 안다).
+   */
+  async findTruckOpenTargets(foodTruckId: number): Promise<PushTarget[]> {
+    const { data, error } = await this.client
+      .from(TRUCK_OPEN_SUBSCRIPTIONS_TABLE)
+      .select(TRUCK_TARGET_COLUMNS)
+      .eq('food_truck_id', foodTruckId)
+      .order('push_subscription_id', { ascending: true })
+      .limit(OPEN_NOTIFICATION_MAX_TARGETS + 1);
+    if (error) {
+      throw this.fail(
+        TRUCK_OPEN_SUBSCRIPTIONS_TABLE,
+        'findTruckOpenTargets',
+        error,
+      );
+    }
+    const rows = (data ?? []) as unknown as TruckTargetRow[];
+    if (rows.length > OPEN_NOTIFICATION_MAX_TARGETS) {
+      this.logger.warn(
+        `${TRUCK_OPEN_SUBSCRIPTIONS_TABLE}.findTruckOpenTargets: 구독이 ${OPEN_NOTIFICATION_MAX_TARGETS}개를 넘어 일부가 빠짐 (foodTruckId=${foodTruckId})`,
+      );
+    }
+    return rows
+      .slice(0, OPEN_NOTIFICATION_MAX_TARGETS)
+      .map((row) => toPushTarget(row.push_subscriptions))
+      .filter((target): target is PushTarget => target !== null);
+  }
+
+  /**
+   * 주변 오픈 알림 후보: 구독 지점(latitude·longitude)이 `box` 안인 주변 구독. 구독 id 오름차순.
+   * 반경 거리(`radius_m`)는 호출자가 다시 거른다. 상한·넘침 경고는 `findTruckOpenTargets` 와 같다.
+   */
+  async findNearbyOpenCandidates(box: BoundingBox): Promise<NearbyTarget[]> {
+    let query = this.client
+      .from(NEARBY_OPEN_SUBSCRIPTIONS_TABLE)
+      .select(NEARBY_TARGET_COLUMNS)
+      .gte('latitude', box.minLatitude)
+      .lte('latitude', box.maxLatitude);
+    if (box.longitude) {
+      query = query
+        .gte('longitude', box.longitude.min)
+        .lte('longitude', box.longitude.max);
+    }
+    const { data, error } = await query
+      .order('push_subscription_id', { ascending: true })
+      .limit(OPEN_NOTIFICATION_MAX_TARGETS + 1);
+    if (error) {
+      throw this.fail(
+        NEARBY_OPEN_SUBSCRIPTIONS_TABLE,
+        'findNearbyOpenCandidates',
+        error,
+      );
+    }
+    const rows = (data ?? []) as unknown as NearbyTargetRow[];
+    if (rows.length > OPEN_NOTIFICATION_MAX_TARGETS) {
+      this.logger.warn(
+        `${NEARBY_OPEN_SUBSCRIPTIONS_TABLE}.findNearbyOpenCandidates: 검색 상자 안 구독이 ${OPEN_NOTIFICATION_MAX_TARGETS}개를 넘어 일부가 빠짐`,
+      );
+    }
+    const candidates: NearbyTarget[] = [];
+    for (const row of rows.slice(0, OPEN_NOTIFICATION_MAX_TARGETS)) {
+      const target = toPushTarget(row.push_subscriptions);
+      if (target) {
+        candidates.push({
+          target,
+          latitude: Number(row.latitude),
+          longitude: Number(row.longitude),
+          radiusM: Number(row.radius_m),
+        });
+      }
+    }
+    return candidates;
+  }
+
+  /**
+   * 브라우저 구독을 id 로 지운다(푸시 서비스가 404·410 으로 만료를 알린 구독).
+   * 트럭·주변 구독은 FK cascade 로 함께 지워진다. 없으면 아무것도 하지 않는다.
+   */
+  async deletePushSubscription(id: number): Promise<void> {
+    const { error } = await this.client
+      .from(PUSH_SUBSCRIPTIONS_TABLE)
+      .delete()
+      .eq('id', id);
+    if (error) {
+      throw this.fail(
+        PUSH_SUBSCRIPTIONS_TABLE,
+        'deletePushSubscription',
         error,
       );
     }

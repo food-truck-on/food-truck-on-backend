@@ -916,6 +916,7 @@ POST /api/v1/sessions/:sessionId/open
 > - 중간에 실패하면 상태·스냅샷이 모두 되돌아가고(`preparing`·`opened_at = null` 그대로) 500을 돌려준다. 다시 요청하면 된다.
 > - 스냅샷은 항상 한 벌이다: 오픈할 때 그 세션에 남은 스냅샷을 먼저 지우고 새로 저장한다(같은 트랜잭션).
 > - `share_url`은 `FOOD-TRUCK-1`·`FOOD-TRUCK-2`와 같은 규칙으로 만든다: 프론트 origin(`OAUTH_REDIRECT_URI`의 origin) + `/t/{share_slug}`.
+> - 오픈이 성공하면 그 트럭 구독자와 주변 구독자에게 웹 푸시 오픈 알림을 보낸다(응답은 발송을 기다리지 않는다. 규칙은 [7장](#7-알림-notification)).
 
 **Request Body** 없음
 
@@ -1209,7 +1210,31 @@ GET /api/v1/customer/food-trucks/:shareSlug
 
 ## 7. 알림 (Notification)
 
-> **웹 푸시(VAPID)** 로 손님 브라우저에 트럭 오픈 알림을 보내기 위한 구독 API 다. 이번 단계는 **구독 저장·해지만** 한다. **오픈 알림 발송은 추후**(사장님이 오픈하면 보내는 기능은 다음 단계).
+> **웹 푸시(VAPID)** 로 손님 브라우저에 트럭 오픈 알림을 보내기 위한 구독 API 와, 사장님이 오픈할 때의 발송 규칙이다.
+>
+> **오픈 알림 발송**
+>
+> - **시점**: [STORE-SESSION-2](#store-session-2-오픈하기) 오픈이 성공한 직후 서버가 **비동기로** 보낸다. 오픈 응답은 발송을 기다리지 않으며, 발송이 늦거나 실패해도 오픈 응답(상태 코드·본문)은 바뀌지 않는다. 오픈이 실패하면(400·401·403·404·409·500) 보내지 않는다.
+> - **횟수**: 한 세션은 오픈이 한 번만 성공하므로(다시 오픈하면 409) **트럭당 하루 한 번**이다.
+> - **대상** (같은 브라우저(`endpoint`)는 한 번만 받는다):
+>   1. 그 트럭을 구독한 브라우저([NOTIFICATION-1](#notification-1-오픈-알림-구독)).
+>   2. 주변 구독([NOTIFICATION-2](#notification-2-주변-트럭-오픈-알림-구독)) 중 세션 위치(오픈한 세션의 좌표)가 구독 지점에서 `radius` 이내인 브라우저. 거리는 6장과 같은 하버사인(구 반지름 6,371,008.8m) 직선거리이고, 반경과 같으면 포함한다.
+>   - 트럭 구독·주변 후보는 한 번에 각각 최대 999개까지 읽는다(넘으면 서버 경고 로그, 일부가 빠질 수 있음).
+> - **내용**: 서비스 워커의 `push` 이벤트가 받는 JSON(`event.data.json()`). 공개 정보만 담는다.
+>
+>   | 필드 | 타입 | 설명 |
+>   |---|---|---|
+>   | `type` | string | 항상 `truck_opened` |
+>   | `food_truck_id` | integer | 오픈한 푸드트럭 id |
+>   | `title` | string | `<트럭 이름> 오픈` (예: `타코야끼 달인 오픈`) |
+>   | `body` | string | 세션 위치 이름(`location_label`). 없으면 빈 문자열 |
+>   | `url` | string | 손님 공유 페이지 주소(오픈 응답의 `share_url`과 같음) |
+>
+> - **보관 시간(TTL)**: 1시간. 그 안에 브라우저에 전달하지 못하면 푸시 서비스가 버린다. 동시에 최대 10건씩 보내고, 푸시 서비스 요청은 10초 소켓 타임아웃.
+> - **만료 처리**: 푸시 서비스가 `404`·`410`으로 답하면 그 브라우저 구독을 지운다(그 브라우저의 트럭·주변 구독도 함께 지워진다). 손님은 다시 구독해야 알림을 받는다. 그 밖의 실패(429·5xx·네트워크 오류 등)는 지우지 않고 서버 로그만 남긴다(재시도 없음).
+> - 보내기 직전에 저장된 `endpoint`가 아래 허용 목록 규칙에 맞는지 다시 확인하고, 맞지 않으면 보내지 않는다. 서버 로그에는 `endpoint`·키 원문 대신 구독 id·푸시 서비스 호스트만 남긴다.
+>
+> **구독 API 공통**
 >
 > - 인증 불필요(`Authorization` 헤더를 보지 않는다. 보내도 무시). 손님은 로그인하지 않으므로 브라우저의 푸시 구독(`endpoint`)이 손님 하나를 대신한다.
 > - 흐름: 브라우저가 [NOTIFICATION-4](#notification-4-웹-푸시-공개키-조회)로 서버 공개키를 받아 `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: public_key })`로 구독을 만들고, `subscription.toJSON()` 결과를 그대로 `subscription`에 넣어 보낸다(`expirationTime` 등 다른 필드는 무시).
@@ -1475,5 +1500,5 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | CUSTOMER-2 | 위치 입력 없이 응답에 `distance_m` | 선택 쿼리 `lat`·`lng` 추가, 없으면 `distance_m: null` | 거리를 계산할 기준 위치가 없음 |
 | CUSTOMER-2 | 오늘 정보가 없을 때(세션 없음·위치 없음)의 응답이 없음 | 200, `status`·`location_label`·`open_time`·`close_time`·`distance_m`·`latitude`·`longitude`는 `null` | 공유 링크는 영업하지 않는 날에도 열리므로 트럭 이름·메뉴는 보여 준다 |
 | CUSTOMER-1, CUSTOMER-2 | 요청 수 제한 없음 | IP 당 1분 60회(두 API 합산), 넘으면 `429` `TOO_MANY_REQUESTS` + `Retry-After` | 인증 없는 공개 API 라 과도한 호출(크롤링·DB 부하)을 막음 |
-| NOTIFICATION-1~5 | NOTIFICATION-1·2 는 경로만 있고 요청·응답이 없음, 해지·공개키 조회 API 없음 | 요청 형식(`subscription` = 브라우저 `PushSubscription.toJSON()`, 주변은 `lat`·`lng`·`radius`)·204 응답·에러 표 작성, 해지(NOTIFICATION-3·5)·공개키 조회(NOTIFICATION-4) 추가 | 원문에 없음. 웹 푸시(VAPID) 구독에는 서버 공개키가 필요하고, 손님이 알림을 끌 방법이 있어야 함. 오픈 알림 발송은 추후 |
+| NOTIFICATION-1~5 | NOTIFICATION-1·2 는 경로만 있고 요청·응답이 없음, 해지·공개키 조회 API 없음 | 요청 형식(`subscription` = 브라우저 `PushSubscription.toJSON()`, 주변은 `lat`·`lng`·`radius`)·204 응답·에러 표 작성, 해지(NOTIFICATION-3·5)·공개키 조회(NOTIFICATION-4) 추가 | 원문에 없음. 웹 푸시(VAPID) 구독에는 서버 공개키가 필요하고, 손님이 알림을 끌 방법이 있어야 함. 오픈 알림은 STORE-SESSION-2 오픈 성공 직후 비동기로 발송(규칙은 7장 참고) |
 | 전체                     | 키에 따옴표가 없거나 쉼표가 빠진 JSON 예시             | 올바른 JSON               | 표기만 정리, 필드는 원문과 같음                    |

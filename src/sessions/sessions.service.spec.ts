@@ -15,6 +15,8 @@ import type { LocationsRepository } from '../locations/locations.repository.js';
 import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
 import type { Menu } from '../menus/menu.model.js';
 import type { MenusRepository } from '../menus/menus.repository.js';
+import type { TruckOpenedNotice } from '../notifications/notification.model.js';
+import type { OpenNotificationService } from '../notifications/open-notification.service.js';
 import type {
   SessionLocationPatch,
   SessionMenu,
@@ -130,6 +132,7 @@ function setup(
     {} as LocationsRepository,
     {} as FoodTrucksRepository,
     config,
+    {} as OpenNotificationService,
   );
   return {
     service,
@@ -367,6 +370,7 @@ function setupLocation(
     { findInFoodTruck } as unknown as LocationsRepository,
     {} as FoodTrucksRepository,
     config,
+    {} as OpenNotificationService,
   );
   return { service, assertOwnedSession, findInFoodTruck, updateLocation };
 }
@@ -577,6 +581,8 @@ function setupOpenClose(
     foodTruck?: FoodTruck | null;
     opened?: StoreSession | Error;
     closed?: StoreSession | null | Error;
+    /** 오픈 알림 가짜 구현. 기본은 바로 끝나는 promise */
+    notify?: (notice: TruckOpenedNotice) => Promise<void>;
   } = {},
 ) {
   const order: string[] = [];
@@ -613,6 +619,10 @@ function setupOpenClose(
       ready({ status: 'closed', openedAt: now, closedAt: at }),
     );
   });
+  const notifyOpened = vi.fn((notice: TruckOpenedNotice) => {
+    order.push('notifyOpened');
+    return options.notify ? options.notify(notice) : Promise.resolve();
+  });
   const service = new SessionsService(
     {} as FoodTruckOwnershipService,
     { openWithSnapshot, markClosed } as unknown as SessionsRepository,
@@ -621,6 +631,7 @@ function setupOpenClose(
     {} as LocationsRepository,
     { findById } as unknown as FoodTrucksRepository,
     config,
+    { notifyOpened } as unknown as OpenNotificationService,
   );
   return {
     service,
@@ -630,6 +641,7 @@ function setupOpenClose(
     findById,
     openWithSnapshot,
     markClosed,
+    notifyOpened,
   };
 }
 
@@ -666,6 +678,7 @@ describe('SessionsService.open', () => {
       'findActiveByFoodTruck',
       'findById',
       'openWithSnapshot',
+      'notifyOpened',
     ]);
   });
 
@@ -825,6 +838,83 @@ describe('SessionsService.open', () => {
       expect(openWithSnapshot).not.toHaveBeenCalled();
     },
   );
+
+  describe('오픈 알림', () => {
+    const expectedView = {
+      id: 10,
+      status: 'open',
+      openedAt: now,
+      shareUrl: 'https://front.example.com/t/a1b2c3d4e5',
+    };
+
+    it('오픈 성공 뒤 트럭·세션 좌표·위치 이름·share_url 로 알림을 한 번 시작한다', async () => {
+      const { service, notifyOpened } = setupOpenClose();
+
+      await service.open(10, 7, now);
+
+      expect(notifyOpened).toHaveBeenCalledTimes(1);
+      expect(notifyOpened).toHaveBeenCalledWith({
+        foodTruckId: 3,
+        foodTruckName: truck.name,
+        sessionId: 10,
+        latitude: 37.1234567,
+        longitude: 127.1234567,
+        locationLabel: '행복아파트 정문 앞',
+        shareUrl: expectedView.shareUrl,
+      });
+    });
+
+    it('알림을 기다리지 않는다: 끝나지 않는 promise 여도 open 이 같은 결과로 돌아온다', async () => {
+      const { service, notifyOpened } = setupOpenClose({
+        notify: () => new Promise<void>(() => undefined),
+      });
+
+      await expect(service.open(10, 7, now)).resolves.toEqual(expectedView);
+      expect(notifyOpened).toHaveBeenCalledTimes(1);
+    });
+
+    it('알림이 거절해도 open 결과는 그대로이고 오류는 로그만 남긴다', async () => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const { service } = setupOpenClose({
+        notify: () => Promise.reject(new Error('push down')),
+      });
+
+      await expect(service.open(10, 7, now)).resolves.toEqual(expectedView);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(logError).toHaveBeenCalledTimes(1);
+    });
+
+    it('알림이 동기 예외를 던져도 open 결과는 그대로다', async () => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const { service } = setupOpenClose({
+        notify: () => {
+          throw new Error('sync failure');
+        },
+      });
+
+      await expect(service.open(10, 7, now)).resolves.toEqual(expectedView);
+      expect(logError).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, StoreSession | Error | undefined, StoreSession | Error]>([
+      ['사전 검사 409', ready({ status: 'open' }), ready({ status: 'open' })],
+      [
+        'DB 함수 409',
+        undefined,
+        new SessionOpenRejectedError('SESSION_NOT_PREPARING'),
+      ],
+      ['DB 함수 500', undefined, new InternalServerErrorException()],
+    ])('%s 이면 알림을 보내지 않는다', async (_label, owned, opened) => {
+      const { service, notifyOpened } = setupOpenClose({ owned, opened });
+
+      await expect(service.open(10, 7, now)).rejects.toBeDefined();
+      expect(notifyOpened).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('SessionsService.close', () => {

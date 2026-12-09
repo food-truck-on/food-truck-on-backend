@@ -1,7 +1,12 @@
+import type { PushSubscription, RequestOptions } from 'web-push';
+import type { BoundingBox } from '../../src/common/geo/distance.js';
 import type {
   NearbyArea,
+  NearbyTarget,
   PushSubscriptionInput,
+  PushTarget,
 } from '../../src/notifications/notification.model.js';
+import type { PushSender } from '../../src/notifications/push-sender.js';
 import type { InMemoryFoodTrucksRepository } from './food-truck-fakes.js';
 
 export interface StoredPushSubscription extends PushSubscriptionInput {
@@ -87,6 +92,56 @@ export class InMemoryNotificationsRepository {
     return Promise.resolve();
   }
 
+  /** 오픈 알림 대상: 그 트럭을 구독한 브라우저 구독(구독 id 순) */
+  findTruckOpenTargets(foodTruckId: number): Promise<PushTarget[]> {
+    const targets = [...this.truckSubscriptions]
+      .map((key) => key.split(':').map(Number))
+      .filter(([, truckId]) => truckId === foodTruckId)
+      .map(([subscriptionId]) => subscriptionId)
+      .sort((a, b) => a - b)
+      .map((subscriptionId) => this.pushSubscriptions.get(subscriptionId))
+      .filter((target): target is StoredPushSubscription => !!target)
+      .map((target) => ({ ...target }));
+    return Promise.resolve(targets);
+  }
+
+  /** 주변 구독 중 지점이 `box` 안인 것(구독 id 순). 반경 거리는 호출자가 거른다. */
+  findNearbyOpenCandidates(box: BoundingBox): Promise<NearbyTarget[]> {
+    const candidates: NearbyTarget[] = [];
+    const ids = [...this.nearbySubscriptions.keys()].sort((a, b) => a - b);
+    for (const id of ids) {
+      const area = this.nearbySubscriptions.get(id) as NearbyArea;
+      const target = this.pushSubscriptions.get(id);
+      const inLatitude =
+        area.latitude >= box.minLatitude && area.latitude <= box.maxLatitude;
+      const inLongitude =
+        !box.longitude ||
+        (area.longitude >= box.longitude.min &&
+          area.longitude <= box.longitude.max);
+      if (target && inLatitude && inLongitude) {
+        candidates.push({
+          target: { ...target },
+          latitude: area.latitude,
+          longitude: area.longitude,
+          radiusM: area.radiusM,
+        });
+      }
+    }
+    return Promise.resolve(candidates);
+  }
+
+  /** 브라우저 구독을 지운다. 트럭·주변 구독도 함께 지운다(FK cascade). */
+  deletePushSubscription(id: number): Promise<void> {
+    this.pushSubscriptions.delete(id);
+    this.nearbySubscriptions.delete(id);
+    for (const key of this.truckSubscriptions) {
+      if (key.startsWith(`${id}:`)) {
+        this.truckSubscriptions.delete(key);
+      }
+    }
+    return Promise.resolve();
+  }
+
   /** endpoint 의 구독이 구독 중인 트럭 id(오름차순) */
   trucksOf(endpoint: string): number[] {
     const subscription = this.byEndpoint(endpoint);
@@ -123,5 +178,35 @@ export class InMemoryNotificationsRepository {
       .filter((key) => key.startsWith(prefix))
       .map((key) => Number(key.slice(prefix.length)))
       .sort((a, b) => a - b);
+  }
+}
+
+export interface SentPush {
+  subscription: PushSubscription;
+  payload: string;
+  options: RequestOptions;
+}
+
+/**
+ * 가짜 웹 푸시 발송기. 실제 푸시 서비스에 보내지 않고 호출을 기록한다.
+ * `respond` 로 endpoint 별 결과(예: `WebPushError` 410 거절)를 정한다. 기본은 성공.
+ */
+export class FakePushSender implements PushSender {
+  readonly sent: SentPush[] = [];
+  respond: (endpoint: string) => Promise<unknown> = () =>
+    Promise.resolve({ statusCode: 201 });
+
+  send(
+    subscription: PushSubscription,
+    payload: string,
+    options: RequestOptions,
+  ): Promise<unknown> {
+    this.sent.push({ subscription, payload, options });
+    return this.respond(subscription.endpoint);
+  }
+
+  clear(): void {
+    this.sent.length = 0;
+    this.respond = () => Promise.resolve({ statusCode: 201 });
   }
 }

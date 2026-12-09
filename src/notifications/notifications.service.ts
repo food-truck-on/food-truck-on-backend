@@ -19,7 +19,7 @@ export const TRUCK_SUBSCRIPTION_LIMIT_MESSAGE = `오픈 알림은 푸드트럭 $
 
 /**
  * 웹 푸시 오픈 알림 구독(NOTIFICATION-1~5). 손님은 로그인하지 않아 브라우저 구독(endpoint)이 손님을 대신한다.
- * 이번 단계는 구독 저장·해지만 한다(오픈 알림 발송은 다음 단계).
+ * 이 서비스는 구독 저장·해지만 한다(오픈 알림 발송은 OpenNotificationService).
  */
 @Injectable()
 export class NotificationsService {

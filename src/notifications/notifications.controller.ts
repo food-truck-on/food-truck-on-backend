@@ -85,7 +85,7 @@ export class NotificationsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: '오픈 알림 구독 (NOTIFICATION-1)',
-    description: `인증 불필요. 이 브라우저(subscription)에 이 트럭의 오픈 알림을 구독한다. 같은 구독을 다시 보내면 그대로 204(멱등), 같은 endpoint 의 키가 바뀌었으면 갱신한다. 브라우저 하나당 트럭 ${TRUCK_SUBSCRIPTION_LIMIT}개까지. 오픈 알림 발송은 추후.`,
+    description: `인증 불필요. 이 브라우저(subscription)에 이 트럭의 오픈 알림을 구독한다. 같은 구독을 다시 보내면 그대로 204(멱등), 같은 endpoint 의 키가 바뀌었으면 갱신한다. 브라우저 하나당 트럭 ${TRUCK_SUBSCRIPTION_LIMIT}개까지. 사장님이 오픈하면(STORE-SESSION-2) 웹 푸시로 알림을 보낸다.`,
   })
   @ApiParam(FOOD_TRUCK_ID_PARAM)
   @ApiNoContentResponse({ description: '구독 완료(이미 구독 중이어도)' })
@@ -149,7 +149,7 @@ export class NotificationsController {
   @ApiOperation({
     summary: '주변 트럭 오픈 알림 구독 (NOTIFICATION-2)',
     description:
-      '인증 불필요. (lat, lng) 에서 radius(m) 안에서 트럭이 오픈하면 알림을 받도록 구독한다. 브라우저당 영역 하나라 다시 보내면 교체한다. 오픈 알림 발송은 추후.',
+      '인증 불필요. (lat, lng) 에서 radius(m) 안에서 트럭이 오픈하면 알림을 받도록 구독한다. 브라우저당 영역 하나라 다시 보내면 교체한다. 반경 안에서 트럭이 오픈하면(STORE-SESSION-2) 웹 푸시로 알림을 보낸다.',
   })
   @ApiNoContentResponse({ description: '구독(또는 교체) 완료' })
   @ApiBadRequestResponse({

@@ -15,6 +15,8 @@ import { buildShareUrl } from '../food-trucks/share-url.js';
 import { LocationsRepository } from '../locations/locations.repository.js';
 import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
 import { MenusRepository } from '../menus/menus.repository.js';
+import type { TruckOpenedNotice } from '../notifications/notification.model.js';
+import { OpenNotificationService } from '../notifications/open-notification.service.js';
 import type {
   SessionLocationPatch,
   StoreSession,
@@ -122,6 +124,7 @@ export class SessionsService {
     private readonly locations: LocationsRepository,
     private readonly foodTrucks: FoodTrucksRepository,
     private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly openNotifications: OpenNotificationService,
   ) {}
 
   /**
@@ -203,6 +206,7 @@ export class SessionsService {
    * `open`·`opened_at = now` 로 바꾼 뒤, 기존 스냅샷을 지우고 판매 중 메뉴의 이름·가격을 `session_menus` 에
    * 저장한다(품절 여부와 무관). 중간에 실패하면 전부 되돌아가므로 서버의 되돌리기는 없다(DB 오류는 500).
    * 확인 뒤 다른 요청이 먼저 오픈했거나 메뉴가 판매 중지된 경쟁은 함수가 거절하고, 사전 검사와 같은 409 로 바꾼다.
+   * 오픈이 성공하면 구독자에게 오픈 알림을 보낸다(기다리지 않는다. 409·404·500 이면 보내지 않는다).
    */
   async open(
     sessionId: number,
@@ -243,7 +247,7 @@ export class SessionsService {
       }
       throw error;
     }
-    return {
+    const view: OpenedSessionView = {
       id: opened.id,
       status: 'open',
       openedAt: opened.openedAt ?? now,
@@ -252,6 +256,33 @@ export class SessionsService {
         foodTruck.shareSlug,
       ),
     };
+    this.notifyOpenedInBackground({
+      foodTruckId: session.foodTruckId,
+      foodTruckName: foodTruck.name,
+      sessionId: opened.id,
+      latitude: opened.latitude ?? session.latitude,
+      longitude: opened.longitude ?? session.longitude,
+      locationLabel: opened.locationLabel ?? session.locationLabel,
+      shareUrl: view.shareUrl,
+    });
+    return view;
+  }
+
+  /**
+   * 오픈 알림을 기다리지 않고 시작한다. 발송이 늦거나 실패해도 오픈 응답(상태 코드·본문·시간)은 그대로다.
+   * `notifyOpened` 는 스스로 예외를 잡지만, 혹시 거절하거나 동기 예외를 던져도 로그만 남긴다.
+   */
+  private notifyOpenedInBackground(notice: TruckOpenedNotice): void {
+    const logFailure = (error: unknown) => {
+      this.logger.error(
+        `오픈 알림 시작 실패: sessionId=${notice.sessionId} ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    };
+    try {
+      void this.openNotifications.notifyOpened(notice).catch(logFailure);
+    } catch (error) {
+      logFailure(error);
+    }
   }
 
   /**

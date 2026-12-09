@@ -94,6 +94,15 @@ async function seedSomeData(db: PGliteInterface) {
   const menuId = await insertMenu(db, truckId, { name: '타코', price: 5000 });
   const sessionId = await insertSession(db, truckId, '2026-12-09', 'closed');
   await insertSessionMenu(db, sessionId, menuId, '타코', 5000);
+  const push = await db.query<{ id: number }>(
+    `insert into push_subscriptions (endpoint, p256dh, auth)
+     values ('https://fcm.googleapis.com/fcm/send/a', 'p256dh', 'auth') returning id`,
+  );
+  await db.query(
+    `insert into push_deliveries (push_subscription_id, payload, attempts)
+     values ($1, '{"type":"truck_opened"}', 1)`,
+    [push.rows[0].id],
+  );
 }
 
 async function dataSnapshot(db: PGliteInterface) {
@@ -111,6 +120,10 @@ async function dataSnapshot(db: PGliteInterface) {
     snapshots: await rows(
       db,
       'select id, menu_id, name from session_menus order by id',
+    ),
+    deliveries: await rows(
+      db,
+      'select id, push_subscription_id, payload, attempts from push_deliveries order by id',
     ),
   };
 }
@@ -149,14 +162,27 @@ describe('마이그레이션 재적용', () => {
         `select r.role,
                 has_function_privilege(r.role, 'public.open_store_session(bigint, timestamptz)', 'execute') as open,
                 has_function_privilege(r.role, 'public.import_yesterday_menus(bigint)', 'execute') as import,
-                has_function_privilege(r.role, 'public.purge_stale_subscriptions(integer)', 'execute') as purge
+                has_function_privilege(r.role, 'public.purge_stale_subscriptions(integer)', 'execute') as purge,
+                has_function_privilege(r.role, 'public.claim_push_deliveries(integer, integer)', 'execute') as claim
            from (values ('anon'), ('authenticated'), ('service_role')) as r(role)
           order by r.role`,
       ),
     ).toEqual([
-      { role: 'anon', open: false, import: false, purge: false },
-      { role: 'authenticated', open: false, import: false, purge: false },
-      { role: 'service_role', open: true, import: true, purge: true },
+      { role: 'anon', open: false, import: false, purge: false, claim: false },
+      {
+        role: 'authenticated',
+        open: false,
+        import: false,
+        purge: false,
+        claim: false,
+      },
+      {
+        role: 'service_role',
+        open: true,
+        import: true,
+        purge: true,
+        claim: true,
+      },
     ]);
   });
 });

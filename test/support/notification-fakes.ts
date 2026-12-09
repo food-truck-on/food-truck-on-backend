@@ -6,6 +6,10 @@ import type {
   PushSubscriptionInput,
   PushTarget,
 } from '../../src/notifications/notification.model.js';
+import type {
+  ClaimedDelivery,
+  DeliveryRef,
+} from '../../src/notifications/push-deliveries.repository.js';
 import type { PushSender } from '../../src/notifications/push-sender.js';
 import type { InMemoryFoodTrucksRepository } from './food-truck-fakes.js';
 
@@ -178,6 +182,137 @@ export class InMemoryNotificationsRepository {
       .filter((key) => key.startsWith(prefix))
       .map((key) => Number(key.slice(prefix.length)))
       .sort((a, b) => a - b);
+  }
+}
+
+/** 메모리 발송 큐의 한 행(`push_deliveries`) */
+export interface StoredDelivery {
+  id: number;
+  pushSubscriptionId: number;
+  payload: unknown;
+  attempts: number;
+  nextAttemptAt: Date;
+  lockedUntil: Date | null;
+  createdAt: Date;
+}
+
+/**
+ * 실제 Supabase 대신 쓰는 메모리 발송 큐. `push_deliveries` 와 `claim_push_deliveries` 의 의미를 흉내 낸다:
+ * 넣을 때 attempts 0·지금 보낼 수 있음, claim 은 보낼 때가 됐고 잡혀 있지 않은 행을 이른 순으로 잡아 임대·attempts + 1,
+ * 결과 쓰기는 잡았을 때의 attempts 가 같을 때만. 브라우저 구독이 지워진 행은 없는 것으로 본다(FK cascade).
+ * 시각은 `Date`(테스트가 고정할 수 있다)를 쓴다.
+ */
+export class InMemoryPushDeliveriesRepository {
+  readonly rows = new Map<number, StoredDelivery>();
+  private nextId = 1;
+
+  constructor(
+    private readonly notifications: InMemoryNotificationsRepository,
+  ) {}
+
+  /** 실제 저장소처럼 없는(그 사이에 지워진) 구독은 건너뛰고 넣은 수를 돌려준다. */
+  enqueue(
+    pushSubscriptionIds: readonly number[],
+    payload: unknown,
+  ): Promise<number> {
+    this.dropOrphans();
+    const now = new Date();
+    let inserted = 0;
+    for (const pushSubscriptionId of pushSubscriptionIds) {
+      if (!this.notifications.pushSubscriptions.has(pushSubscriptionId)) {
+        continue;
+      }
+      inserted += 1;
+      const id = this.nextId++;
+      this.rows.set(id, {
+        id,
+        pushSubscriptionId,
+        payload: structuredClone(payload),
+        attempts: 0,
+        nextAttemptAt: now,
+        lockedUntil: null,
+        createdAt: now,
+      });
+    }
+    return Promise.resolve(inserted);
+  }
+
+  claim(limit: number, leaseSeconds: number): Promise<ClaimedDelivery[]> {
+    this.dropOrphans();
+    const now = Date.now();
+    const picked = [...this.rows.values()]
+      .filter(
+        (row) =>
+          row.nextAttemptAt.getTime() <= now &&
+          (row.lockedUntil === null || row.lockedUntil.getTime() < now),
+      )
+      .sort(
+        (a, b) =>
+          a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime() || a.id - b.id,
+      )
+      .slice(0, limit);
+    const claimed: ClaimedDelivery[] = [];
+    for (const row of picked) {
+      row.lockedUntil = new Date(now + leaseSeconds * 1000);
+      row.attempts += 1;
+      const subscription = this.notifications.pushSubscriptions.get(
+        row.pushSubscriptionId,
+      ) as StoredPushSubscription;
+      claimed.push({
+        id: row.id,
+        pushSubscriptionId: row.pushSubscriptionId,
+        endpoint: subscription.endpoint,
+        p256dh: subscription.p256dh,
+        auth: subscription.auth,
+        payload: structuredClone(row.payload),
+        attempts: row.attempts,
+        createdAt: row.createdAt,
+        // claim_push_deliveries 와 같은 계산: 만든 뒤 1시간까지 남은 초(내림, 0~3600)
+        remainingTtlSeconds: Math.max(
+          0,
+          Math.min(
+            3600,
+            Math.floor((row.createdAt.getTime() + 3600_000 - now) / 1000),
+          ),
+        ),
+      });
+    }
+    return Promise.resolve(claimed);
+  }
+
+  delete(delivery: DeliveryRef): Promise<void> {
+    if (this.rows.get(delivery.id)?.attempts === delivery.attempts) {
+      this.rows.delete(delivery.id);
+    }
+    return Promise.resolve();
+  }
+
+  scheduleRetry(delivery: DeliveryRef, nextAttemptAt: Date): Promise<void> {
+    const row = this.rows.get(delivery.id);
+    if (row?.attempts === delivery.attempts) {
+      row.nextAttemptAt = nextAttemptAt;
+      row.lockedUntil = null;
+    }
+    return Promise.resolve();
+  }
+
+  /** 지금 큐에 있는 행(id 순). 브라우저 구독이 지워진 행은 빼고 본다(cascade). */
+  list(): StoredDelivery[] {
+    this.dropOrphans();
+    return [...this.rows.values()].sort((a, b) => a.id - b.id);
+  }
+
+  clear(): void {
+    this.rows.clear();
+  }
+
+  /** 브라우저 구독이 지워진 행을 지운다(FK on delete cascade 흉내) */
+  private dropOrphans(): void {
+    for (const [id, row] of this.rows) {
+      if (!this.notifications.pushSubscriptions.has(row.pushSubscriptionId)) {
+        this.rows.delete(id);
+      }
+    }
   }
 }
 

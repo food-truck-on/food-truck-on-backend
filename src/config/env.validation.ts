@@ -40,10 +40,15 @@ export interface EnvironmentVariables {
    */
   CORS_ORIGINS: string[];
   /**
-   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)를 열지 여부. `true`·`false` 만 받고(앞뒤 공백은 지움, 대소문자 구분),
+   * Swagger UI(`/api/docs`)·JSON 문서(`/api/docs-json`)·YAML 문서(`/api/docs-yaml`)를 열지 여부. `true`·`false` 만 받고(앞뒤 공백은 지움, 대소문자 구분),
    * 없거나 비어 있으면 false. 로컬에서만 켜고 운영(Render)에는 넣지 않는다.
    */
   SWAGGER_ENABLED: boolean;
+  /**
+   * 주변 오픈 알림 구독(NOTIFICATION-2) 보관 일수. 마지막 갱신(`updated_at`) 뒤 이 일수가 지나면 서버가 지운다
+   * (SubscriptionRetentionService, 기동 후·24시간마다). 1~3650 정수, 기본 90.
+   */
+  NEARBY_SUBSCRIPTION_RETENTION_DAYS: number;
 }
 
 const DEFAULT_PORT = 3000;
@@ -53,6 +58,9 @@ const DEFAULT_CUSTOMER_RATE_LIMIT_PER_MINUTE = 60;
 const DEFAULT_TRUST_PROXY_HOPS = 1;
 /** Swagger 문서는 기본으로 닫는다(운영에 API 구조를 공개하지 않는다). */
 const DEFAULT_SWAGGER_ENABLED = false;
+const DEFAULT_NEARBY_SUBSCRIPTION_RETENTION_DAYS = 90;
+/** 보관 일수 상한(약 10년). 너무 큰 값은 오타일 가능성이 높고, DB 날짜 계산 범위도 넘지 않게 막는다. */
+const MAX_NEARBY_SUBSCRIPTION_RETENTION_DAYS = 3650;
 /** HS256 키는 해시 출력(256bit) 이상이어야 무차별 대입에 버틴다. */
 const JWT_ACCESS_SECRET_MIN_LENGTH = 32;
 /** 단위가 없는 문자열은 jsonwebtoken 이 밀리초로 해석하므로 단위를 반드시 받는다. */
@@ -248,6 +256,26 @@ function parsePositiveInteger(
   return parsed;
 }
 
+/** 선택 양의 정수 + 상한. 없거나 빈 값이면 `defaultValue`. */
+function parseBoundedPositiveInteger(
+  key: string,
+  value: unknown,
+  defaultValue: number,
+  max: number,
+): number {
+  const message = `환경 변수 ${key} 는 1~${max} 사이의 정수여야 합니다.`;
+  let parsed: number;
+  try {
+    parsed = parsePositiveInteger(key, value, defaultValue);
+  } catch {
+    throw new Error(message);
+  }
+  if (parsed > max) {
+    throw new Error(message);
+  }
+  return parsed;
+}
+
 function parseNonNegativeInteger(
   key: string,
   value: unknown,
@@ -337,6 +365,12 @@ export function validate(
       'SWAGGER_ENABLED',
       config.SWAGGER_ENABLED,
       DEFAULT_SWAGGER_ENABLED,
+    ),
+    NEARBY_SUBSCRIPTION_RETENTION_DAYS: parseBoundedPositiveInteger(
+      'NEARBY_SUBSCRIPTION_RETENTION_DAYS',
+      config.NEARBY_SUBSCRIPTION_RETENTION_DAYS,
+      DEFAULT_NEARBY_SUBSCRIPTION_RETENTION_DAYS,
+      MAX_NEARBY_SUBSCRIPTION_RETENTION_DAYS,
     ),
   };
 }

@@ -35,6 +35,8 @@ export default defineConfig({
       VAPID_SUBJECT: 'mailto:test@example.com',
       // CORS 허용 출처. setupApp 에 corsOrigins 를 넘기는 것은 test/cors.e2e-spec.ts 뿐이다.
       CORS_ORIGINS: 'http://localhost:5173',
+      // 주변 구독 보관 일수. 로컬 .env 값과 관계없이 기본값(90)으로 고정한다.
+      NEARBY_SUBSCRIPTION_RETENTION_DAYS: '90',
     },
   },
 });

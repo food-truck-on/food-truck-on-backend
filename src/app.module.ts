@@ -1,23 +1,24 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
+import { validate } from './config/env.validation.js';
 import { CustomerModule } from './customer/customer.module.js';
-import { DatabaseModule } from './database/database.module.js';
+import { SupabaseModule } from './database/supabase.module.js';
 import { FoodTrucksModule } from './food-trucks/food-trucks.module.js';
+import { HealthModule } from './health/health.module.js';
 import { LocationsModule } from './locations/locations.module.js';
 import { MenusModule } from './menus/menus.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { SessionsModule } from './sessions/sessions.module.js';
-import { UsersModule } from './users/users.module.js';
+import { UsersApiModule } from './users/users-api.module.js';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
-    DatabaseModule,
+    ConfigModule.forRoot({ isGlobal: true, validate }),
+    SupabaseModule,
+    HealthModule,
     AuthModule,
-    UsersModule,
+    UsersApiModule,
     FoodTrucksModule,
     LocationsModule,
     MenusModule,
@@ -25,7 +26,5 @@ import { UsersModule } from './users/users.module.js';
     CustomerModule,
     NotificationsModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
 })
 export class AppModule {}

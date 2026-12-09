@@ -38,12 +38,9 @@ lerna-debug.log*
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# dotenv environment variable files
-.env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+# dotenv environment variable files (키 목록 예시인 .env.example 만 커밋한다)
+.env*
+!.env.example
 
 # temp directory
 .temp
@@ -57,3 +54,9 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Claude 하네스 작업 산출물 (평가 판정 등, 공유하지 않음)
+_workspace/
+
+# 개인 Claude 설정
+.claude/settings.local.json

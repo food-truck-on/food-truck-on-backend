@@ -1,48 +1,117 @@
 import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
+  ApiInternalServerErrorResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { CurrentUser } from '../common/decorators/current-user.decorator.js';
-import { User } from '../users/entities/user.entity.js';
-import { CreateFoodTruckDto } from './dto/create-food-truck.dto.js';
-import { FoodTrucksService } from './food-trucks.service.js';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
-import {
-  FoodTruckResponseDto,
-  MyFoodTruckResponseDto,
-} from './dto/food-truck-response.dto.js';
+import type { User } from '../users/user.model.js';
+import { CreateFoodTruckRequestDto } from './dto/create-food-truck-request.dto.js';
+import { FoodTruckResponseDto } from './dto/food-truck-response.dto.js';
+import { MyFoodTruckResponseDto } from './dto/my-food-truck-response.dto.js';
+import { FoodTrucksService } from './food-trucks.service.js';
 
-@ApiTags('푸드트럭 (FoodTruck)')
+@ApiTags('FoodTrucks')
 @Controller('food-trucks')
-@ApiBearerAuth()
-@ApiUnauthorizedResponse({
-  description: '인증 토큰 없음 또는 만료',
-  type: ErrorResponseDto,
-})
-@UseGuards(JwtAuthGuard)
 export class FoodTrucksController {
   constructor(private readonly foodTrucksService: FoodTrucksService) {}
 
-  @ApiOperation({ summary: '내 푸드트럭 조회. 등록된 푸드트럭이 없으면 404' })
-  @ApiOkResponse({ type: MyFoodTruckResponseDto })
+  // 정적 경로 'me' 는 이후 추가될 '/food-trucks/:foodTruckId' 보다 먼저 선언해야 한다.
+  // (Express 는 선언 순서대로 매칭하므로 뒤에 두면 'me' 가 :foodTruckId 로 잡힌다.)
   @Get('me')
-  getMine(@CurrentUser() user: User): Promise<MyFoodTruckResponseDto> {
-    return this.foodTrucksService.getMine(user.id);
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '내 푸드트럭 조회 (FOOD-TRUCK-1)',
+    description:
+      '현재 사장님의 푸드트럭과 오늘(KST) 영업 세션 요약을 돌려준다. 오늘 세션이 없으면 today_session 은 null.',
+  })
+  @ApiOkResponse({ type: MyFoodTruckResponseDto, description: '조회 성공' })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '등록한 푸드트럭이 없음 (프론트는 등록 화면으로 보낸다)',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
+  async getMine(@CurrentUser() user: User): Promise<MyFoodTruckResponseDto> {
+    const mine = await this.foodTrucksService.getMine(user.id);
+    return {
+      id: mine.id,
+      name: mine.name,
+      share_url: mine.shareUrl,
+      today_session: mine.todaySession
+        ? {
+            status: mine.todaySession.status,
+            location_label: mine.todaySession.locationLabel,
+            menu_count: mine.todaySession.menuCount,
+          }
+        : null,
+    };
   }
 
-  @ApiOperation({ summary: '푸드트럭 등록. 이미 등록한 푸드트럭이 있으면 409' })
-  @ApiCreatedResponse({ type: FoodTruckResponseDto })
   @Post()
-  create(
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '푸드트럭 등록 (FOOD-TRUCK-2)',
+    description:
+      '현재 사장님의 푸드트럭을 등록한다. 사장님 1명당 1대만 등록할 수 있다. name 은 앞뒤 공백을 제거한 뒤 1~30자. share_url 은 프론트 origin + /t/{share_slug}.',
+  })
+  @ApiCreatedResponse({ type: FoodTruckResponseDto, description: '등록 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      'name 이 없거나 문자열이 아니거나, 앞뒤 공백 제거 후 비어 있거나 30자 초과',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description: '이미 등록한 푸드트럭이 있음 (사장님 1명당 1대)',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
+  async register(
     @CurrentUser() user: User,
-    @Body() dto: CreateFoodTruckDto,
+    @Body() body: CreateFoodTruckRequestDto,
   ): Promise<FoodTruckResponseDto> {
-    return this.foodTrucksService.create(user.id, dto);
+    const registered = await this.foodTrucksService.register(
+      user.id,
+      body.name,
+    );
+    return {
+      id: registered.id,
+      name: registered.name,
+      share_url: registered.shareUrl,
+    };
   }
 }

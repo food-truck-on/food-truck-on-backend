@@ -1,85 +1,102 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { distanceMeters } from '../common/utils/geo.js';
-import { FoodTruck } from '../food-trucks/entities/food-truck.entity.js';
-import { DailySession } from '../sessions/entities/daily-session.entity.js';
-import { SubscribeNearbyDto } from './dto/subscribe-nearby.dto.js';
-import { SubscribeDto } from './dto/subscribe.dto.js';
-import { NearbyNotificationSubscription } from './entities/nearby-notification-subscription.entity.js';
-import { NotificationSubscription } from './entities/notification-subscription.entity.js';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { EnvironmentVariables } from '../config/env.validation.js';
+import { FOOD_TRUCK_NOT_FOUND_MESSAGE } from '../food-trucks/food-truck-ownership.service.js';
+import type {
+  NearbyArea,
+  PushSubscriptionInput,
+} from './notification.model.js';
+import { NotificationsRepository } from './notifications.repository.js';
 
+/** 브라우저(구독) 하나가 구독할 수 있는 트럭 수 */
+export const TRUCK_SUBSCRIPTION_LIMIT = 100;
+
+export const TRUCK_SUBSCRIPTION_LIMIT_MESSAGE = `오픈 알림은 푸드트럭 ${TRUCK_SUBSCRIPTION_LIMIT}개까지 구독할 수 있습니다.`;
+
+/**
+ * 웹 푸시 오픈 알림 구독(NOTIFICATION-1~5). 손님은 로그인하지 않아 브라우저 구독(endpoint)이 손님을 대신한다.
+ * 이 서비스는 구독 저장·해지만 한다(오픈 알림 발송은 OpenNotificationService).
+ */
 @Injectable()
 export class NotificationsService {
-  private readonly logger = new Logger(NotificationsService.name);
-
   constructor(
-    @InjectRepository(NotificationSubscription)
-    private readonly subscriptionRepository: Repository<NotificationSubscription>,
-    @InjectRepository(NearbyNotificationSubscription)
-    private readonly nearbySubscriptionRepository: Repository<NearbyNotificationSubscription>,
-    @InjectRepository(FoodTruck)
-    private readonly foodTruckRepository: Repository<FoodTruck>,
+    private readonly notifications: NotificationsRepository,
+    private readonly config: ConfigService<EnvironmentVariables, true>,
   ) {}
 
-  /** 같은 기기가 다시 구독해도 중복 생성하지 않는다. */
-  async subscribe(foodTruckId: number, dto: SubscribeDto) {
-    const exists = await this.foodTruckRepository.exists({
-      where: { id: foodTruckId },
-    });
-    if (!exists) {
-      throw new NotFoundException('푸드트럭을 찾을 수 없습니다.');
-    }
-
-    await this.subscriptionRepository.upsert(
-      { foodTruckId, deviceToken: dto.device_token },
-      ['foodTruckId', 'deviceToken'],
-    );
-    return { food_truck_id: foodTruckId, subscribed: true };
-  }
-
-  /** 기기당 주변 알림 구독은 1개만 유지하고, 다시 요청하면 위치·반경을 갱신한다. */
-  async subscribeNearby(dto: SubscribeNearbyDto) {
-    await this.nearbySubscriptionRepository.upsert(
-      {
-        deviceToken: dto.device_token,
-        latitude: dto.latitude,
-        longitude: dto.longitude,
-        radiusM: dto.radius_m,
-      },
-      ['deviceToken'],
-    );
-    return { subscribed: true };
+  /** NOTIFICATION-4. 브라우저가 구독할 때 쓰는 서버 VAPID 공개키 */
+  getVapidPublicKey(): string {
+    return this.config.get('VAPID_PUBLIC_KEY', { infer: true });
   }
 
   /**
-   * 오픈 알림 대상(트럭 구독자 + 반경 내 주변 구독자)의 디바이스 토큰을 모은다.
-   * 실제 푸시 발송(FCM 등)은 명세에 없어 연동되어 있지 않으며, 여기에 연결하면 된다.
+   * NOTIFICATION-1. 트럭 오픈 알림 구독.
+   * - 트럭이 없으면 404(아무것도 저장하지 않는다).
+   * - 브라우저 구독은 endpoint 기준으로 넣거나 키를 갱신한다.
+   * - 이미 구독한 트럭이면 그대로 둔다(멱등, 상한 계산에서도 뺀다).
+   * - 새 트럭인데 이미 `TRUCK_SUBSCRIPTION_LIMIT` 개를 구독했으면 409.
+   *   개수 확인과 추가가 한 트랜잭션이 아니라, 같은 브라우저의 동시 요청이면 상한을 조금 넘을 수 있다(허용).
    */
-  async notifyOpened(session: DailySession): Promise<void> {
-    const subscriptions = await this.subscriptionRepository.find({
-      where: { foodTruckId: session.foodTruckId },
-    });
-    const deviceTokens = new Set(subscriptions.map((s) => s.deviceToken));
-
-    if (session.latitude !== null && session.longitude !== null) {
-      const nearbySubscriptions =
-        await this.nearbySubscriptionRepository.find();
-      for (const nearby of nearbySubscriptions) {
-        const distance = distanceMeters(
-          nearby.latitude,
-          nearby.longitude,
-          session.latitude,
-          session.longitude,
-        );
-        if (distance <= nearby.radiusM) {
-          deviceTokens.add(nearby.deviceToken);
-        }
-      }
+  async subscribeTruck(
+    foodTruckId: number,
+    subscription: PushSubscriptionInput,
+  ): Promise<void> {
+    if (!(await this.notifications.foodTruckExists(foodTruckId))) {
+      throw new NotFoundException(FOOD_TRUCK_NOT_FOUND_MESSAGE);
     }
+    const subscriptionId =
+      await this.notifications.upsertPushSubscription(subscription);
+    if (
+      await this.notifications.hasTruckSubscription(subscriptionId, foodTruckId)
+    ) {
+      return;
+    }
+    const count =
+      await this.notifications.countTruckSubscriptions(subscriptionId);
+    if (count >= TRUCK_SUBSCRIPTION_LIMIT) {
+      throw new ConflictException(TRUCK_SUBSCRIPTION_LIMIT_MESSAGE);
+    }
+    await this.notifications.addTruckSubscription(subscriptionId, foodTruckId);
+  }
 
-    this.logger.log(
-      `푸드트럭 ${session.foodTruckId} 오픈 알림 대상: ${deviceTokens.size}건`,
+  /**
+   * NOTIFICATION-3. 트럭 오픈 알림 해지. 그 트럭 구독만 지운다.
+   * 구독이나 트럭이 없어도 성공으로 본다(존재 여부를 알려 주지 않는다).
+   * 남은 구독이 없는 브라우저 구독 행은 지우지 않는다(동시에 들어온 구독과 경쟁하지 않게 한다).
+   */
+  async unsubscribeTruck(foodTruckId: number, endpoint: string): Promise<void> {
+    const subscriptionId =
+      await this.notifications.findPushSubscriptionId(endpoint);
+    if (subscriptionId === null) {
+      return;
+    }
+    await this.notifications.deleteTruckSubscription(
+      subscriptionId,
+      foodTruckId,
     );
+  }
+
+  /** NOTIFICATION-2. 주변 트럭 오픈 알림 구독. 브라우저당 영역 하나라 다시 구독하면 교체한다. */
+  async subscribeNearby(
+    subscription: PushSubscriptionInput,
+    area: NearbyArea,
+  ): Promise<void> {
+    const subscriptionId =
+      await this.notifications.upsertPushSubscription(subscription);
+    await this.notifications.upsertNearbySubscription(subscriptionId, area);
+  }
+
+  /** NOTIFICATION-5. 주변 트럭 오픈 알림 해지. 없어도 성공으로 본다. */
+  async unsubscribeNearby(endpoint: string): Promise<void> {
+    const subscriptionId =
+      await this.notifications.findPushSubscriptionId(endpoint);
+    if (subscriptionId === null) {
+      return;
+    }
+    await this.notifications.deleteNearbySubscription(subscriptionId);
   }
 }

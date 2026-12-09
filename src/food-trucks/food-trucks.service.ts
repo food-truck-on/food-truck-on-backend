@@ -1,117 +1,111 @@
-import { randomBytes } from 'node:crypto';
 import {
   ConflictException,
-  ForbiddenException,
   Injectable,
+  InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { kstDate } from '../common/utils/kst.js';
-import { MenuItem } from '../menus/entities/menu-item.entity.js';
-import { DailySession } from '../sessions/entities/daily-session.entity.js';
-import { CreateFoodTruckDto } from './dto/create-food-truck.dto.js';
-import { FoodTruck } from './entities/food-truck.entity.js';
+import { todayKst } from '../common/time/kst.js';
+import type { EnvironmentVariables } from '../config/env.validation.js';
+import type { FoodTruck, TodaySessionSummary } from './food-truck.model.js';
+import {
+  FoodTruckAlreadyExistsError,
+  FoodTrucksRepository,
+  ShareSlugTakenError,
+} from './food-trucks.repository.js';
+import { buildShareUrl, generateShareSlug } from './share-url.js';
 
-const DEFAULT_SHARE_BASE_URL = 'https://오늘어디서팔아요.kr';
+/** share_slug 충돌 시 새 슬러그로 시도하는 최대 횟수(첫 시도 포함) */
+export const SHARE_SLUG_MAX_ATTEMPTS = 3;
+
+const ALREADY_REGISTERED_MESSAGE = '이미 등록된 푸드트럭이 있습니다.';
+const NOT_REGISTERED_MESSAGE = '등록된 푸드트럭이 없습니다.';
+
+/** 등록 결과. 응답에 필요한 값만 담는다. */
+export interface RegisteredFoodTruck {
+  id: number;
+  name: string;
+  shareUrl: string;
+}
+
+/** 내 푸드트럭 조회 결과 (FOOD-TRUCK-1) */
+export interface MyFoodTruck extends RegisteredFoodTruck {
+  /** 오늘(KST) 세션이 없으면 null */
+  todaySession: TodaySessionSummary | null;
+}
 
 @Injectable()
 export class FoodTrucksService {
+  private readonly logger = new Logger(FoodTrucksService.name);
+
   constructor(
-    @InjectRepository(FoodTruck)
-    private readonly foodTruckRepository: Repository<FoodTruck>,
-    @InjectRepository(DailySession)
-    private readonly sessionRepository: Repository<DailySession>,
-    @InjectRepository(MenuItem)
-    private readonly menuItemRepository: Repository<MenuItem>,
-    private readonly configService: ConfigService,
+    private readonly foodTrucks: FoodTrucksRepository,
+    private readonly config: ConfigService<EnvironmentVariables, true>,
   ) {}
 
-  async getMine(userId: number) {
-    const foodTruck = await this.foodTruckRepository.findOne({
-      where: { ownerId: userId },
-    });
-    if (!foodTruck) {
-      throw new NotFoundException('등록된 푸드트럭이 없습니다.');
+  /**
+   * 푸드트럭 등록 (FOOD-TRUCK-2). 사장님 1명당 1대.
+   * - 이미 트럭이 있으면 409. 동시 등록 경쟁(owner unique 위반)도 409.
+   * - share_slug 가 겹치면 새 슬러그로 최대 3번까지 시도하고, 그래도 겹치면 500.
+   * @param name 앞뒤 공백을 제거한 이름(DTO 가 처리)
+   */
+  async register(ownerId: number, name: string): Promise<RegisteredFoodTruck> {
+    const existing = await this.foodTrucks.findByOwnerId(ownerId);
+    if (existing) {
+      throw new ConflictException(ALREADY_REGISTERED_MESSAGE);
     }
 
-    const session = await this.sessionRepository.findOne({
-      where: { foodTruckId: foodTruck.id, date: kstDate() },
-    });
-    const menuCount = await this.menuItemRepository.count({
-      where: { foodTruckId: foodTruck.id, isActive: true },
-    });
-
-    return {
-      ...this.toResponse(foodTruck),
-      today_session: session && {
-        status: session.status,
-        location_label: session.locationLabel,
-        menu_count: menuCount,
-      },
-    };
-  }
-
-  async create(userId: number, dto: CreateFoodTruckDto) {
-    const exists = await this.foodTruckRepository.exists({
-      where: { ownerId: userId },
-    });
-    if (exists) {
-      throw new ConflictException('이미 등록된 푸드트럭이 있습니다.');
+    for (let attempt = 1; attempt <= SHARE_SLUG_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        const created = await this.foodTrucks.create({
+          ownerId,
+          name,
+          shareSlug: generateShareSlug(),
+        });
+        return this.toRegistered(created);
+      } catch (error) {
+        if (error instanceof FoodTruckAlreadyExistsError) {
+          throw new ConflictException(ALREADY_REGISTERED_MESSAGE);
+        }
+        if (!(error instanceof ShareSlugTakenError)) {
+          throw error;
+        }
+      }
     }
 
-    const foodTruck = await this.foodTruckRepository.save(
-      this.foodTruckRepository.create({
-        ownerId: userId,
-        name: dto.name,
-        shareSlug: this.generateShareSlug(dto.name),
-      }),
+    this.logger.error(
+      `food_trucks.register: share_slug 충돌이 ${SHARE_SLUG_MAX_ATTEMPTS}번 이어짐`,
     );
-    return this.toResponse(foodTruck);
+    throw new InternalServerErrorException();
   }
 
-  /** 푸드트럭을 조회하고 소유자인지 확인한다. 없으면 404, 소유자가 아니면 403. */
-  async getOwned(foodTruckId: number, userId: number): Promise<FoodTruck> {
-    const foodTruck = await this.foodTruckRepository.findOne({
-      where: { id: foodTruckId },
-    });
+  /**
+   * 내 푸드트럭 조회 (FOOD-TRUCK-1).
+   * - 트럭이 없으면 404.
+   * - 오늘(KST) 세션이 없으면 todaySession 은 null.
+   * @param now 오늘 날짜 계산에 쓰는 현재 시각(테스트에서 고정한다)
+   */
+  async getMine(ownerId: number, now: Date = new Date()): Promise<MyFoodTruck> {
+    const foodTruck = await this.foodTrucks.findByOwnerId(ownerId);
     if (!foodTruck) {
-      throw new NotFoundException('푸드트럭을 찾을 수 없습니다.');
+      throw new NotFoundException(NOT_REGISTERED_MESSAGE);
     }
-    this.assertOwner(foodTruck, userId);
-    return foodTruck;
+    const todaySession = await this.foodTrucks.findTodaySession(
+      foodTruck.id,
+      todayKst(now),
+    );
+    return { ...this.toRegistered(foodTruck), todaySession };
   }
 
-  assertOwner(foodTruck: FoodTruck, userId: number): void {
-    if (foodTruck.ownerId !== userId) {
-      throw new ForbiddenException('해당 푸드트럭에 대한 권한이 없습니다.');
-    }
-  }
-
-  toShareUrl(foodTruck: FoodTruck): string {
-    const baseUrl =
-      this.configService.get<string>('SHARE_BASE_URL') ??
-      DEFAULT_SHARE_BASE_URL;
-    return `${baseUrl}/${foodTruck.shareSlug}`;
-  }
-
-  private toResponse(foodTruck: FoodTruck) {
+  private toRegistered(foodTruck: FoodTruck): RegisteredFoodTruck {
     return {
       id: foodTruck.id,
       name: foodTruck.name,
-      share_url: this.toShareUrl(foodTruck),
+      shareUrl: buildShareUrl(
+        this.config.get('OAUTH_REDIRECT_URI', { infer: true }),
+        foodTruck.shareSlug,
+      ),
     };
-  }
-
-  /** 이름 기반 slug 에 랜덤 접미사를 붙여 유일성을 확보한다. (예: 타코야끼-달인-3fa9c1) */
-  private generateShareSlug(name: string): string {
-    const base = name
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, '-')
-      .replace(/^-+|-+$/g, '');
-    const suffix = randomBytes(3).toString('hex');
-    return base ? `${base}-${suffix}` : suffix;
   }
 }

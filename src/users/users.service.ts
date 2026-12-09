@@ -1,24 +1,18 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
-import { AuthCode } from '../auth/entities/auth-code.entity.js';
-import { FoodTruck } from '../food-trucks/entities/food-truck.entity.js';
-import { User } from './entities/user.entity.js';
+import { UsersRepository } from './users.repository.js';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(private readonly users: UsersRepository) {}
 
-  /** 회원 탈퇴: soft delete + 토큰·로그인 code 무효화. 푸드트럭 삭제 시 세션·메뉴·장소·구독은 FK CASCADE 로 함께 삭제된다. */
+  /**
+   * 회원탈퇴. `users` 행을 하드 삭제한다(복구 불가).
+   * - refresh token 해시도 행과 함께 사라지므로 이후 재발급·로그아웃은 401 이 된다.
+   * - 이미 발급된 access token 도 JwtAuthGuard 가 사용자를 찾지 못해 401 이 된다.
+   * - 연관 데이터는 FK `ON DELETE CASCADE` 로 함께 지워진다.
+   * - 동시 요청으로 이미 지워져 0행이 삭제돼도 오류로 보지 않는다(멱등, 204).
+   */
   async withdraw(userId: number): Promise<void> {
-    await this.dataSource.transaction(async (manager) => {
-      await manager.delete(FoodTruck, { ownerId: userId });
-      await manager.delete(AuthCode, { userId });
-      await manager.update(User, userId, {
-        accessToken: null,
-        refreshTokenHash: null,
-        refreshTokenExpiresAt: null,
-      });
-      await manager.softDelete(User, userId);
-    });
+    await this.users.delete(userId);
   }
 }

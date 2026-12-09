@@ -1,10 +1,17 @@
 import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module.js';
 import { setupApp } from './app.setup.js';
+import type { EnvironmentVariables } from './config/env.validation.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
-  setupApp(app);
-  await app.listen(process.env.PORT ?? 3000);
+  const config =
+    app.get<ConfigService<EnvironmentVariables, true>>(ConfigService);
+  setupApp(app, {
+    trustProxyHops: config.get('TRUST_PROXY_HOPS', { infer: true }),
+    corsOrigins: config.get('CORS_ORIGINS', { infer: true }),
+  });
+  await app.listen(config.get('PORT', { infer: true }));
 }
 await bootstrap();

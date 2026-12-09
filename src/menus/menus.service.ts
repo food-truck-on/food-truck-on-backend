@@ -1,137 +1,167 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { In, Not, Repository } from 'typeorm';
-import { kstDate } from '../common/utils/kst.js';
-import { FoodTrucksService } from '../food-trucks/food-trucks.service.js';
-import { CreateMenuDto } from './dto/create-menu.dto.js';
-import { UpdateMenuDto } from './dto/update-menu.dto.js';
-import { MenuItem } from './entities/menu-item.entity.js';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { todayKst } from '../common/time/kst.js';
+import { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import type { Menu } from './menu.model.js';
+import { MenusRepository } from './menus.repository.js';
 
+export const MENU_NOT_FOUND_MESSAGE = '메뉴를 찾을 수 없습니다.';
+export const MENU_SOLD_OUT_CONFLICT_MESSAGE =
+  '메뉴 상태가 동시에 바뀌었습니다. 다시 시도해 주세요.';
+
+/** 응답에 쓰는 메뉴. `isSoldOut` 은 저장하지 않고 `sold_out_date == 오늘(KST)` 로 계산한다. */
+export interface MenuView {
+  id: number;
+  name: string;
+  price: number;
+  isSoldOut: boolean;
+  isActive: boolean;
+}
+
+/** 품절 토글(MENU-6) 응답. `soldOutDate` 는 품절이면 오늘(KST), 아니면 null. */
+export interface MenuSoldOutView {
+  id: number;
+  name: string;
+  isSoldOut: boolean;
+  soldOutDate: string | null;
+}
+
+/** 메뉴 추가 값. `name` 은 앞뒤 공백을 제거한 값(DTO 가 처리). */
+export interface NewMenu {
+  name: string;
+  price: number;
+}
+
+/** 메뉴 수정 값. `isActive` 가 없으면 그대로 둔다. */
+export interface MenuUpdate {
+  name: string;
+  price: number;
+  isSoldOut: boolean;
+  isActive?: boolean;
+}
+
+/** 오늘(KST) 품절로 바꾼 메뉴만 품절이다. 날이 바뀌면 저절로 풀린다. */
+export function isSoldOutToday(
+  menu: Pick<Menu, 'soldOutDate'>,
+  now: Date,
+): boolean {
+  return menu.soldOutDate === todayKst(now);
+}
+
+export function toMenuView(menu: Menu, now: Date): MenuView {
+  return {
+    id: menu.id,
+    name: menu.name,
+    price: menu.price,
+    isSoldOut: isSoldOutToday(menu, now),
+    isActive: menu.isActive,
+  };
+}
+
+/**
+ * 메뉴 (MENU-1~4·6). 모든 메서드는 먼저 트럭 소유자를 확인한다(없음 404, 남의 것 403).
+ * `now` 는 오늘 날짜(KST) 계산에 쓰는 현재 시각이다(테스트에서 고정한다).
+ */
 @Injectable()
 export class MenusService {
   constructor(
-    @InjectRepository(MenuItem)
-    private readonly menuItemRepository: Repository<MenuItem>,
-    private readonly foodTrucksService: FoodTrucksService,
+    private readonly ownership: FoodTruckOwnershipService,
+    private readonly menus: MenusRepository,
   ) {}
 
-  async findAll(foodTruckId: number, userId: number) {
-    await this.foodTrucksService.getOwned(foodTruckId, userId);
-    await this.resetExpiredSoldOut(foodTruckId);
-    const menus = await this.menuItemRepository.find({
-      where: { foodTruckId },
-      order: { id: 'ASC' },
-    });
-    return menus.map((menu) => this.toResponse(menu));
+  /** MENU-1. 비활성 메뉴 포함, 등록 순 목록. */
+  async list(
+    foodTruckId: number,
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<MenuView[]> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const menus = await this.menus.findByFoodTruck(foodTruckId);
+    return menus.map((menu) => toMenuView(menu, now));
   }
 
-  async create(foodTruckId: number, userId: number, dto: CreateMenuDto) {
-    await this.foodTrucksService.getOwned(foodTruckId, userId);
-    const menu = await this.menuItemRepository.save(
-      this.menuItemRepository.create({
-        foodTruckId,
-        name: dto.name,
-        price: dto.price,
-        isSoldOut: false,
-        soldOutDate: null,
-        isActive: true,
-      }),
-    );
-    return this.toResponse(menu);
+  /** MENU-2. 새 메뉴는 품절 아님·판매 중이다. */
+  async add(
+    foodTruckId: number,
+    ownerId: number,
+    input: NewMenu,
+    now: Date = new Date(),
+  ): Promise<MenuView> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const menu = await this.menus.create({ foodTruckId, ...input });
+    return toMenuView(menu, now);
   }
 
+  /**
+   * MENU-3. `isSoldOut` true 면 `sold_out_date = 오늘(KST)`, false 면 null.
+   * 그 트럭의 메뉴가 아니거나 없으면 404.
+   */
   async update(
     foodTruckId: number,
+    ownerId: number,
     menuId: number,
-    userId: number,
-    dto: UpdateMenuDto,
-  ) {
-    const menu = await this.getOwnedMenu(foodTruckId, menuId, userId);
-    menu.name = dto.name ?? menu.name;
-    menu.price = dto.price ?? menu.price;
-    menu.isActive = dto.is_active ?? menu.isActive;
-    return this.toResponse(await this.menuItemRepository.save(menu));
+    input: MenuUpdate,
+    now: Date = new Date(),
+  ): Promise<MenuView> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const updated = await this.menus.updateInFoodTruck(foodTruckId, menuId, {
+      name: input.name,
+      price: input.price,
+      soldOutDate: input.isSoldOut ? todayKst(now) : null,
+      isActive: input.isActive,
+    });
+    if (!updated) {
+      throw new NotFoundException(MENU_NOT_FOUND_MESSAGE);
+    }
+    return toMenuView(updated, now);
   }
 
+  /**
+   * MENU-6. 오늘(KST) 품절이면 해제(null), 아니면(품절 아님·지난 날 품절) 오늘 품절로 바꾼다.
+   * 그 트럭의 메뉴가 아니거나 없으면 404. 읽은 뒤 다른 요청이 먼저 값을 바꿨으면(0행) 409.
+   */
+  async toggleSoldOut(
+    foodTruckId: number,
+    ownerId: number,
+    menuId: number,
+    now: Date = new Date(),
+  ): Promise<MenuSoldOutView> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const menu = await this.menus.findInFoodTruck(foodTruckId, menuId);
+    if (!menu) {
+      throw new NotFoundException(MENU_NOT_FOUND_MESSAGE);
+    }
+    const next = isSoldOutToday(menu, now) ? null : todayKst(now);
+    const updated = await this.menus.toggleSoldOut(
+      foodTruckId,
+      menuId,
+      menu.soldOutDate,
+      next,
+    );
+    if (!updated) {
+      throw new ConflictException(MENU_SOLD_OUT_CONFLICT_MESSAGE);
+    }
+    return {
+      id: updated.id,
+      name: updated.name,
+      isSoldOut: isSoldOutToday(updated, now),
+      soldOutDate: updated.soldOutDate,
+    };
+  }
+
+  /** MENU-4. 진짜 삭제. 그 트럭의 메뉴가 아니거나 없으면 404. */
   async remove(
     foodTruckId: number,
+    ownerId: number,
     menuId: number,
-    userId: number,
   ): Promise<void> {
-    const menu = await this.getOwnedMenu(foodTruckId, menuId, userId);
-    await this.menuItemRepository.remove(menu);
-  }
-
-  async toggleSoldOut(foodTruckId: number, menuId: number, userId: number) {
-    const menu = await this.getOwnedMenu(foodTruckId, menuId, userId);
-    menu.isSoldOut = !menu.isSoldOut;
-    menu.soldOutDate = menu.isSoldOut ? kstDate() : null;
-    await this.menuItemRepository.save(menu);
-    return {
-      id: menu.id,
-      name: menu.name,
-      is_sold_out: menu.isSoldOut,
-      sold_out_date: menu.soldOutDate,
-    };
-  }
-
-  /** 오늘 판매 대상인(활성화된) 메뉴 목록. 품절 상태는 오늘 기준으로 정리된 값이다. */
-  async findActive(foodTruckId: number): Promise<MenuItem[]> {
-    await this.resetExpiredSoldOut(foodTruckId);
-    return this.menuItemRepository.find({
-      where: { foodTruckId, isActive: true },
-      order: { id: 'ASC' },
-    });
-  }
-
-  /** 활성 메뉴 구성을 주어진 메뉴들로 교체한다. (어제 메뉴 불러오기) */
-  async replaceActive(foodTruckId: number, menuIds: number[]): Promise<void> {
-    await this.menuItemRepository.manager.transaction(async (manager) => {
-      await manager.update(
-        MenuItem,
-        { foodTruckId, isActive: true },
-        { isActive: false },
-      );
-      await manager.update(
-        MenuItem,
-        { foodTruckId, id: In(menuIds) },
-        { isActive: true },
-      );
-    });
-  }
-
-  /** 품절 자동 해제(lazy reset): sold_out_date 가 오늘(KST)이 아닌 품절 메뉴를 초기화한다. */
-  private async resetExpiredSoldOut(foodTruckId: number): Promise<void> {
-    await this.menuItemRepository.update(
-      { foodTruckId, isSoldOut: true, soldOutDate: Not(kstDate()) },
-      { isSoldOut: false, soldOutDate: null },
-    );
-  }
-
-  private async getOwnedMenu(
-    foodTruckId: number,
-    menuId: number,
-    userId: number,
-  ): Promise<MenuItem> {
-    await this.foodTrucksService.getOwned(foodTruckId, userId);
-    await this.resetExpiredSoldOut(foodTruckId);
-    const menu = await this.menuItemRepository.findOne({
-      where: { id: menuId, foodTruckId },
-    });
-    if (!menu) {
-      throw new NotFoundException('메뉴를 찾을 수 없습니다.');
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const deleted = await this.menus.deleteInFoodTruck(foodTruckId, menuId);
+    if (!deleted) {
+      throw new NotFoundException(MENU_NOT_FOUND_MESSAGE);
     }
-    return menu;
-  }
-
-  private toResponse(menu: MenuItem) {
-    return {
-      id: menu.id,
-      name: menu.name,
-      price: menu.price,
-      is_sold_out: menu.isSoldOut,
-      sold_out_date: menu.soldOutDate,
-      is_active: menu.isActive,
-    };
   }
 }

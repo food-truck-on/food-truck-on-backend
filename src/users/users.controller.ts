@@ -1,41 +1,48 @@
 import {
-  ApiBearerAuth,
-  ApiNoContentResponse,
-  ApiOperation,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
-import {
   Controller,
   Delete,
   HttpCode,
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiInternalServerErrorResponse,
+  ApiNoContentResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { CurrentUser } from '../common/decorators/current-user.decorator.js';
-import { User } from './entities/user.entity.js';
-import { UsersService } from './users.service.js';
 import { ErrorResponseDto } from '../common/dto/error-response.dto.js';
+import type { User } from './user.model.js';
+import { UsersService } from './users.service.js';
 
-@ApiTags('인증 (Auth)')
+@ApiTags('Users')
 @Controller('users')
-@ApiBearerAuth()
-@ApiUnauthorizedResponse({
-  description: '인증 토큰 없음 또는 만료',
-  type: ErrorResponseDto,
-})
-@UseGuards(JwtAuthGuard)
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
-  @ApiOperation({
-    summary: '회원 탈퇴. 보유한 푸드트럭·세션·메뉴가 함께 삭제된다.',
-  })
-  @ApiNoContentResponse()
   @Delete('me')
   @HttpCode(HttpStatus.NO_CONTENT)
-  withdraw(@CurrentUser() user: User): Promise<void> {
-    return this.usersService.withdraw(user.id);
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '회원탈퇴 (AUTH-4)',
+    description:
+      '현재 사용자를 하드 삭제한다(복구 불가). refresh token 은 즉시 무효가 되고, 이미 발급된 access token 으로 하는 이후 호출은 401 이 된다. 연관 데이터는 함께 삭제된다.',
+  })
+  @ApiNoContentResponse({ description: '탈퇴 완료 (본문 없음)' })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'access_token 이 없거나 만료·무효 (이미 탈퇴한 사용자 포함)',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: '서버 내부 오류 (DB 오류 등)',
+  })
+  async withdraw(@CurrentUser() user: User): Promise<void> {
+    await this.usersService.withdraw(user.id);
   }
 }

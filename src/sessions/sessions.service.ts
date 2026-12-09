@@ -1,250 +1,362 @@
 import {
-  BadRequestException,
   ConflictException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, LessThan, Repository } from 'typeorm';
-import { kstDate, kstTime } from '../common/utils/kst.js';
-import { FoodTrucksService } from '../food-trucks/food-trucks.service.js';
-import { FavoriteLocation } from '../locations/entities/favorite-location.entity.js';
-import { MenusService } from '../menus/menus.service.js';
-import { NotificationsService } from '../notifications/notifications.service.js';
-import { SetSessionLocationDto } from './dto/set-session-location.dto.js';
+import { ConfigService } from '@nestjs/config';
+import { todayKst } from '../common/time/kst.js';
+import { toHourMinute } from '../common/time/time-of-day.js';
+import type { EnvironmentVariables } from '../config/env.validation.js';
+import { FoodTruckOwnershipService } from '../food-trucks/food-truck-ownership.service.js';
+import { FoodTrucksRepository } from '../food-trucks/food-trucks.repository.js';
+import { buildShareUrl } from '../food-trucks/share-url.js';
+import { LocationsRepository } from '../locations/locations.repository.js';
+import { LOCATION_NOT_FOUND_MESSAGE } from '../locations/locations.service.js';
+import { MenusRepository } from '../menus/menus.repository.js';
+import type { TruckOpenedNotice } from '../notifications/notification.model.js';
+import { OpenNotificationService } from '../notifications/open-notification.service.js';
+import type {
+  SessionLocationPatch,
+  StoreSession,
+  StoreSessionStatus,
+} from './session.model.js';
 import {
-  DailySession,
-  SessionStatus,
-} from './entities/daily-session.entity.js';
-import { SessionMenu } from './entities/session-menu.entity.js';
+  SESSION_NOT_FOUND_MESSAGE,
+  SessionOwnershipService,
+} from './session-ownership.service.js';
+import {
+  SessionAlreadyExistsError,
+  SessionLocationNotFoundError,
+  SessionOpenRejectedError,
+  type SessionOpenRejection,
+  SessionsRepository,
+} from './sessions.repository.js';
 
+export const SESSION_CLOSED_MESSAGE =
+  '영업이 종료된 세션은 위치를 바꿀 수 없습니다.';
+
+/** STORE-SESSION-2 오픈 조건별 409 메시지 */
+export const SESSION_NOT_PREPARING_MESSAGE =
+  '이미 오픈했거나 영업이 종료된 세션입니다.';
+export const SESSION_NOT_TODAY_MESSAGE = '오늘 영업 세션만 오픈할 수 있습니다.';
+export const SESSION_LOCATION_REQUIRED_MESSAGE =
+  '영업 위치를 먼저 설정해 주세요.';
+export const SESSION_MENU_REQUIRED_MESSAGE =
+  '판매 중인 메뉴를 1개 이상 등록해 주세요.';
+
+/** STORE-SESSION-3 종료 조건별 409 메시지 */
+export const SESSION_NOT_OPENED_MESSAGE = '아직 오픈하지 않은 세션입니다.';
+export const SESSION_ALREADY_CLOSED_MESSAGE = '이미 영업이 종료된 세션입니다.';
+
+/** 오늘 세션 화면의 메뉴 한 줄 */
+export interface TodaySessionMenuView {
+  /** `preparing` 이면 메뉴 id, `open`·`closed` 면 세션 메뉴(스냅샷) id */
+  id: number;
+  name: string;
+}
+
+/** 오늘의 세션 조회 결과 (STORE-SESSION-1) */
+export interface TodaySessionView {
+  id: number;
+  /** 세션 날짜(KST, `YYYY-MM-DD`) */
+  date: string;
+  status: StoreSessionStatus;
+  locationLabel: string | null;
+  /** `menus` 의 길이 */
+  menuCount: number;
+  menus: TodaySessionMenuView[];
+}
+
+/** 세션 위치 설정 결과 (LOCATION-4). 시간은 `HH:mm` 또는 null. */
+export interface SessionLocationView {
+  sessionId: number;
+  locationLabel: string;
+  latitude: number;
+  longitude: number;
+  openTime: string | null;
+  closeTime: string | null;
+}
+
+/** 오픈 결과 (STORE-SESSION-2) */
+export interface OpenedSessionView {
+  id: number;
+  status: 'open';
+  openedAt: Date;
+  /** 손님 공유 페이지 주소(FOOD-TRUCK-1 의 share_url 과 같은 규칙) */
+  shareUrl: string;
+}
+
+/** 영업 종료 결과 (STORE-SESSION-3) */
+export interface ClosedSessionView {
+  id: number;
+  status: 'closed';
+}
+
+/** 오픈 DB 함수의 거절 토큰 → 사전 검사와 같은 HTTP 오류(같은 메시지) */
+function toOpenHttpError(
+  reason: SessionOpenRejection,
+): NotFoundException | ConflictException {
+  switch (reason) {
+    case 'SESSION_NOT_FOUND':
+      return new NotFoundException(SESSION_NOT_FOUND_MESSAGE);
+    case 'SESSION_NOT_PREPARING':
+      return new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
+    case 'SESSION_MENU_REQUIRED':
+      return new ConflictException(SESSION_MENU_REQUIRED_MESSAGE);
+  }
+}
+
+/**
+ * 영업 세션 (STORE-SESSION-1~3, LOCATION-4).
+ * `now` 는 오늘 날짜(KST) 계산·오픈/종료 시각에 쓰는 현재 시각이다(테스트에서 고정한다).
+ */
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
 
   constructor(
-    @InjectRepository(DailySession)
-    private readonly sessionRepository: Repository<DailySession>,
-    @InjectRepository(SessionMenu)
-    private readonly sessionMenuRepository: Repository<SessionMenu>,
-    @InjectRepository(FavoriteLocation)
-    private readonly locationRepository: Repository<FavoriteLocation>,
-    private readonly dataSource: DataSource,
-    private readonly foodTrucksService: FoodTrucksService,
-    private readonly menusService: MenusService,
-    private readonly notificationsService: NotificationsService,
+    private readonly ownership: FoodTruckOwnershipService,
+    private readonly sessions: SessionsRepository,
+    private readonly menus: MenusRepository,
+    private readonly sessionOwnership: SessionOwnershipService,
+    private readonly locations: LocationsRepository,
+    private readonly foodTrucks: FoodTrucksRepository,
+    private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly openNotifications: OpenNotificationService,
   ) {}
 
-  /** 오늘(KST) 세션을 조회하고, 없으면 preparing 상태로 생성한다. */
-  async getOrCreateToday(foodTruckId: number, userId: number) {
-    await this.foodTrucksService.getOwned(foodTruckId, userId);
-
-    const where = { foodTruckId, date: kstDate() };
-    let session = await this.sessionRepository.findOne({ where });
-    if (!session) {
-      try {
-        session = await this.sessionRepository.save(
-          this.sessionRepository.create(where),
-        );
-      } catch (error) {
-        // 동시 요청으로 이미 생성된 경우 (food_truck_id, date) 유니크 충돌 → 다시 조회
-        session = await this.sessionRepository.findOne({ where });
-        if (!session) {
-          throw error;
-        }
-      }
-    }
-
-    const menus = await this.menusService.findActive(foodTruckId);
+  /**
+   * STORE-SESSION-1. 트럭 소유자를 확인하고(없음 404, 남의 것 403) 오늘(KST) 세션을 돌려준다.
+   * 없으면 `preparing` 으로 만든다. 동시 생성 경쟁(unique 위반)이면 먼저 만들어진 세션을 다시 조회한다.
+   */
+  async getToday(
+    foodTruckId: number,
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<TodaySessionView> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const session = await this.findOrCreate(foodTruckId, todayKst(now));
+    const menus = await this.listMenus(session);
     return {
       id: session.id,
-      date: session.date,
+      date: session.sessionDate,
       status: session.status,
-      location_label: session.locationLabel,
-      menu_count: menus.length,
-      // 홈 화면 요약용: 대표 메뉴 1건에 "외 N개" 를 붙여 내려준다.
-      menus: menus.length
-        ? [
-            {
-              id: menus[0].id,
-              name:
-                menus.length > 1
-                  ? `${menus[0].name} 외 ${menus.length - 1}개`
-                  : menus[0].name,
-            },
-          ]
-        : [],
+      locationLabel: session.locationLabel,
+      menuCount: menus.length,
+      menus,
     };
-  }
-
-  async setLocation(
-    sessionId: number,
-    userId: number,
-    dto: SetSessionLocationDto,
-  ) {
-    const session = await this.getOwnedSession(sessionId, userId);
-
-    let favorite: FavoriteLocation | null = null;
-    if (dto.location_id !== undefined) {
-      favorite = await this.locationRepository.findOne({
-        where: { id: dto.location_id, foodTruckId: session.foodTruckId },
-      });
-      if (!favorite) {
-        throw new NotFoundException('장소를 찾을 수 없습니다.');
-      }
-    }
-
-    const latitude = dto.latitude ?? favorite?.latitude;
-    const longitude = dto.longitude ?? favorite?.longitude;
-    if (latitude === undefined || longitude === undefined) {
-      throw new BadRequestException(
-        'location_id 또는 latitude/longitude 가 필요합니다.',
-      );
-    }
-
-    session.locationId = favorite?.id ?? null;
-    session.latitude = latitude;
-    session.longitude = longitude;
-    session.locationLabel = dto.location_label ?? favorite?.address ?? null;
-    await this.sessionRepository.save(session);
-
-    return {
-      session_id: session.id,
-      location_label: session.locationLabel,
-      latitude,
-      longitude,
-    };
-  }
-
-  /** 오픈하기: 위치와 메뉴가 모두 설정된 오늘 세션만 가능. 오픈 시점의 메뉴를 스냅샷으로 남긴다. */
-  async open(sessionId: number, userId: number) {
-    const session = await this.getOwnedSession(sessionId, userId);
-    this.assertToday(session);
-    if (session.status === SessionStatus.OPEN) {
-      throw new ConflictException('이미 영업 중입니다.');
-    }
-    if (session.latitude === null || session.longitude === null) {
-      throw new BadRequestException('위치를 먼저 설정해주세요.');
-    }
-    const menus = await this.menusService.findActive(session.foodTruckId);
-    if (menus.length === 0) {
-      throw new BadRequestException('메뉴를 먼저 등록해주세요.');
-    }
-
-    const now = new Date();
-    session.status = SessionStatus.OPEN;
-    session.openedAt = now;
-    session.openTime = kstTime(now);
-    session.closeTime = null;
-
-    await this.dataSource.transaction(async (manager) => {
-      await manager.delete(SessionMenu, { sessionId: session.id });
-      await manager.save(
-        menus.map((menu) =>
-          manager.create(SessionMenu, {
-            sessionId: session.id,
-            menuItemId: menu.id,
-            name: menu.name,
-            price: menu.price,
-            isSoldOut: menu.isSoldOut,
-          }),
-        ),
-      );
-      await manager.save(session);
-    });
-
-    // 알림 실패가 오픈 처리를 막지 않도록 응답과 분리한다.
-    this.notificationsService
-      .notifyOpened(session)
-      .catch((error) => this.logger.error(error));
-
-    return {
-      id: session.id,
-      status: session.status,
-      opened_at: now,
-      share_url: this.foodTrucksService.toShareUrl(session.foodTruck),
-    };
-  }
-
-  async close(sessionId: number, userId: number) {
-    const session = await this.getOwnedSession(sessionId, userId);
-    if (session.status !== SessionStatus.OPEN) {
-      throw new ConflictException('영업 중인 세션이 아닙니다.');
-    }
-
-    session.status = SessionStatus.CLOSED;
-    session.closeTime = kstTime();
-    await this.sessionRepository.save(session);
-
-    return { id: session.id, status: session.status };
   }
 
   /**
-   * 어제 메뉴 불러오기: 가장 최근에 영업한 이전 세션의 메뉴 스냅샷과 같은 구성으로
-   * 오늘의 활성 메뉴를 맞춘다. (그 사이 삭제된 메뉴는 제외)
+   * LOCATION-4. 세션 소유자를 확인하고(없음 404, 남의 것 403) 위치·영업 시간을 바꾼다.
+   * - `closed` 세션이면 409. `preparing`·`open` 은 바꿀 수 있다(영업 중 이동).
+   * - `locationId` 가 있으면 그 세션 트럭의 장소여야 한다(아니면 404). 좌표·이름은 본문 값을 저장한다.
+   * - 확인 뒤 다른 요청이 세션을 종료해 갱신된 행이 없으면 409.
    */
-  async importYesterdayMenus(sessionId: number, userId: number) {
-    const session = await this.getOwnedSession(sessionId, userId);
-    this.assertToday(session);
-    if (session.status !== SessionStatus.PREPARING) {
-      throw new ConflictException(
-        '영업 준비 중에만 메뉴를 불러올 수 있습니다.',
-      );
-    }
-
-    const previousSession = await this.sessionRepository.findOne({
-      where: {
-        foodTruckId: session.foodTruckId,
-        date: LessThan(session.date),
-        status: In([SessionStatus.OPEN, SessionStatus.CLOSED]),
-      },
-      order: { date: 'DESC' },
-    });
-    const snapshots = previousSession
-      ? await this.sessionMenuRepository.find({
-          where: { sessionId: previousSession.id },
-        })
-      : [];
-    if (snapshots.length === 0) {
-      throw new NotFoundException('불러올 이전 영업 메뉴가 없습니다.');
-    }
-
-    await this.menusService.replaceActive(
-      session.foodTruckId,
-      snapshots.map((snapshot) => snapshot.menuItemId),
+  async setLocation(
+    sessionId: number,
+    ownerId: number,
+    patch: SessionLocationPatch,
+  ): Promise<SessionLocationView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
     );
-    const menus = await this.menusService.findActive(session.foodTruckId);
-
+    if (session.status === 'closed') {
+      throw new ConflictException(SESSION_CLOSED_MESSAGE);
+    }
+    if (patch.locationId !== null) {
+      const location = await this.locations.findInFoodTruck(
+        session.foodTruckId,
+        patch.locationId,
+      );
+      if (!location) {
+        throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
+      }
+    }
+    let updated: StoreSession | null;
+    try {
+      updated = await this.sessions.updateLocation(sessionId, patch);
+    } catch (error) {
+      if (error instanceof SessionLocationNotFoundError) {
+        throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
+      }
+      throw error;
+    }
+    if (!updated) {
+      throw new ConflictException(SESSION_CLOSED_MESSAGE);
+    }
     return {
-      imported_count: menus.length,
-      menus: menus.map((menu) => ({
-        id: menu.id,
-        name: menu.name,
-        price: menu.price,
-        is_sold_out: menu.isSoldOut,
-      })),
+      sessionId: updated.id,
+      locationLabel: updated.locationLabel ?? patch.locationLabel,
+      latitude: updated.latitude ?? patch.latitude,
+      longitude: updated.longitude ?? patch.longitude,
+      openTime: toHourMinute(updated.openTime),
+      closeTime: toHourMinute(updated.closeTime),
     };
   }
 
-  private async getOwnedSession(
+  /**
+   * STORE-SESSION-2. 세션 소유자를 확인하고(없음 404, 남의 것 403) 오픈한다.
+   * 조건(하나라도 어긋나면 각자 다른 메시지의 409, 이 순서로 본다):
+   * `preparing` 상태, 세션 날짜가 오늘(KST), 위치(좌표) 설정됨, 트럭의 판매 중 메뉴 1개 이상.
+   * 확인을 통과하면 DB 함수(`open_store_session`, 트랜잭션 하나)를 한 번 부른다. 함수는 세션 행을 잠그고
+   * `open`·`opened_at = now` 로 바꾼 뒤, 기존 스냅샷을 지우고 판매 중 메뉴의 이름·가격을 `session_menus` 에
+   * 저장한다(품절 여부와 무관). 중간에 실패하면 전부 되돌아가므로 서버의 되돌리기는 없다(DB 오류는 500).
+   * 확인 뒤 다른 요청이 먼저 오픈했거나 메뉴가 판매 중지된 경쟁은 함수가 거절하고, 사전 검사와 같은 409 로 바꾼다.
+   * 오픈이 성공하면 구독자에게 오픈 알림을 보낸다(기다리지 않는다. 409·404·500 이면 보내지 않는다).
+   */
+  async open(
     sessionId: number,
-    userId: number,
-  ): Promise<DailySession> {
-    const session = await this.sessionRepository.findOne({
-      where: { id: sessionId },
-      relations: { foodTruck: true },
-    });
-    if (!session) {
-      throw new NotFoundException('영업 세션을 찾을 수 없습니다.');
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<OpenedSessionView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
+    );
+    if (session.status !== 'preparing') {
+      throw new ConflictException(SESSION_NOT_PREPARING_MESSAGE);
     }
-    this.foodTrucksService.assertOwner(session.foodTruck, userId);
-    return session;
+    if (session.sessionDate !== todayKst(now)) {
+      throw new ConflictException(SESSION_NOT_TODAY_MESSAGE);
+    }
+    if (session.latitude === null || session.longitude === null) {
+      throw new ConflictException(SESSION_LOCATION_REQUIRED_MESSAGE);
+    }
+    const activeMenus = await this.menus.findActiveByFoodTruck(
+      session.foodTruckId,
+    );
+    if (activeMenus.length === 0) {
+      throw new ConflictException(SESSION_MENU_REQUIRED_MESSAGE);
+    }
+    const foodTruck = await this.foodTrucks.findById(session.foodTruckId);
+    if (!foodTruck) {
+      // 소유자 확인 뒤 트럭이 지워짐. 소유자 확인과 같은 규칙으로 없는 세션으로 본다.
+      throw new NotFoundException(SESSION_NOT_FOUND_MESSAGE);
+    }
+
+    let opened: StoreSession;
+    try {
+      opened = await this.sessions.openWithSnapshot(sessionId, now);
+    } catch (error) {
+      if (error instanceof SessionOpenRejectedError) {
+        throw toOpenHttpError(error.reason);
+      }
+      throw error;
+    }
+    const view: OpenedSessionView = {
+      id: opened.id,
+      status: 'open',
+      openedAt: opened.openedAt ?? now,
+      shareUrl: buildShareUrl(
+        this.config.get('OAUTH_REDIRECT_URI', { infer: true }),
+        foodTruck.shareSlug,
+      ),
+    };
+    this.notifyOpenedInBackground({
+      foodTruckId: session.foodTruckId,
+      foodTruckName: foodTruck.name,
+      sessionId: opened.id,
+      latitude: opened.latitude ?? session.latitude,
+      longitude: opened.longitude ?? session.longitude,
+      locationLabel: opened.locationLabel ?? session.locationLabel,
+      shareUrl: view.shareUrl,
+    });
+    return view;
   }
 
-  private assertToday(session: DailySession): void {
-    if (session.date !== kstDate()) {
-      throw new ConflictException('오늘의 영업 세션이 아닙니다.');
+  /**
+   * 오픈 알림을 기다리지 않고 시작한다. 발송이 늦거나 실패해도 오픈 응답(상태 코드·본문·시간)은 그대로다.
+   * `notifyOpened` 는 스스로 예외를 잡지만, 혹시 거절하거나 동기 예외를 던져도 로그만 남긴다.
+   */
+  private notifyOpenedInBackground(notice: TruckOpenedNotice): void {
+    const logFailure = (error: unknown) => {
+      this.logger.error(
+        `오픈 알림 시작 실패: sessionId=${notice.sessionId} ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    };
+    try {
+      void this.openNotifications.notifyOpened(notice).catch(logFailure);
+    } catch (error) {
+      logFailure(error);
     }
+  }
+
+  /**
+   * STORE-SESSION-3. 세션 소유자를 확인하고(없음 404, 남의 것 403) 영업을 종료한다.
+   * `open` 세션만 닫을 수 있다(지난 날짜도 가능). `preparing`·`closed` 면 각자 다른 메시지의 409.
+   * `status = 'open'` 조건부 UPDATE 로 `closed`·`closed_at = now`. 0행이면(동시 종료) 409.
+   */
+  async close(
+    sessionId: number,
+    ownerId: number,
+    now: Date = new Date(),
+  ): Promise<ClosedSessionView> {
+    const session = await this.sessionOwnership.assertOwnedSession(
+      sessionId,
+      ownerId,
+    );
+    if (session.status === 'preparing') {
+      throw new ConflictException(SESSION_NOT_OPENED_MESSAGE);
+    }
+    if (session.status === 'closed') {
+      throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
+    }
+    const closed = await this.sessions.markClosed(sessionId, now);
+    if (!closed) {
+      // 확인 뒤 상태가 open 이 아니게 됨. 다른 요청이 먼저 종료한 경우(closed)다.
+      throw new ConflictException(SESSION_ALREADY_CLOSED_MESSAGE);
+    }
+    return { id: closed.id, status: 'closed' };
+  }
+
+  private async findOrCreate(
+    foodTruckId: number,
+    date: string,
+  ): Promise<StoreSession> {
+    const existing = await this.sessions.findByFoodTruckAndDate(
+      foodTruckId,
+      date,
+    );
+    if (existing) {
+      return existing;
+    }
+    try {
+      return await this.sessions.create({ foodTruckId, sessionDate: date });
+    } catch (error) {
+      if (!(error instanceof SessionAlreadyExistsError)) {
+        throw error;
+      }
+    }
+    const created = await this.sessions.findByFoodTruckAndDate(
+      foodTruckId,
+      date,
+    );
+    if (!created) {
+      // unique 위반이 났는데 다시 조회해도 없음(그 사이 지워짐 등). 정상 흐름에서는 생기지 않는다.
+      this.logger.error(
+        'store_sessions.getToday: 생성 경쟁 뒤 다시 조회했지만 세션이 없음',
+      );
+      throw new InternalServerErrorException();
+    }
+    return created;
+  }
+
+  /**
+   * 메뉴 목록 규칙. id 오름차순.
+   * - `preparing`: 트럭의 판매 중(`is_active`) 메뉴 (id = 메뉴 id)
+   * - `open`·`closed`: 오픈 때 저장한 세션 메뉴 스냅샷 (id = 세션 메뉴 id)
+   */
+  private async listMenus(
+    session: StoreSession,
+  ): Promise<TodaySessionMenuView[]> {
+    const rows =
+      session.status === 'preparing'
+        ? await this.menus.findActiveByFoodTruck(session.foodTruckId)
+        : await this.sessions.listSessionMenus(session.id);
+    return rows.map((row) => ({ id: row.id, name: row.name }));
   }
 }

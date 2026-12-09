@@ -10,7 +10,7 @@ description: FoodTruck 백엔드 변경 사항을 테스트·린트로 검증한
 - 현재 브랜치가 `main`·`develop` 이 아니고, 이름이 `<type>/<kebab-case>` 이다(`docs/BRANCH_CONVENTION.md`)
 - 메시지 첫 줄이 `type(기능명):작업내용` 이다
 - `.env` 가 포함되지 않았다
-- 코드(src/, test/, package*.json, tsconfig 등)가 바뀌었다면 `npm run lint`·`npm test`·`npm run test:e2e`(package.json 에 있는 것만)가 통과한다. 테스트 파일이 없어 `npm test` 가 실패해도 실패다 — 테스트를 써라
+- 코드(src/, test/, package*.json, tsconfig 등)가 바뀌었다면 `npm run typecheck`·`npm run lint`·`npm test`·`npm run test:e2e`(package.json 에 있는 것만)가 통과한다. 테스트 파일이 없어 `npm test` 가 실패해도 실패다 — 테스트를 써라
 - 브랜치 전환(`git switch`/`git checkout`)과 커밋을 한 명령에 섞지 않았다
 
 이 스킬은 훅에 막히기 전에 같은 조건을 맞춰 한 번에 통과시키는 절차다.
@@ -25,6 +25,7 @@ description: FoodTruck 백엔드 변경 사항을 테스트·린트로 검증한
    `.env*`(단 `.env.example` 제외), `node_modules/`, `_workspace/`, `.claude/settings.local.json` 은 절대 올리지 않는다.
 4. **테스트 & 린트 선실행**: 코드가 바뀌었다면 훅과 같은 명령을 먼저 돌려 실패를 고친다(package.json 에 있는 것만).
    ```bash
+   npm run typecheck
    npm run lint
    npm test
    npm run test:e2e   # 있으면

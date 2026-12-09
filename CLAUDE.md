@@ -19,6 +19,7 @@
 - 종단 테스트 : npm run test:e2e
 - 단위 테스트 : npm run test
 - 린트 검증 : npm run lint
+- 타입 검사 : npm run typecheck
 
 ## 4. 규칙
 

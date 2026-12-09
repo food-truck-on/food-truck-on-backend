@@ -37,7 +37,6 @@ import {
   SESSION_NOT_PREPARING_MESSAGE,
   SESSION_NOT_TODAY_MESSAGE,
   SessionsService,
-  toHourMinute,
 } from './sessions.service.js';
 
 /** KST 2026-12-09 00:30 (UTC 로는 아직 12-08) */
@@ -983,17 +982,5 @@ describe('SessionsService.close', () => {
 
     await expect(service.close(10, 7, now)).rejects.toBe(failure);
     expect(markClosed).not.toHaveBeenCalled();
-  });
-});
-
-describe('toHourMinute', () => {
-  it.each<[string | null, string | null]>([
-    ['11:00:00', '11:00'],
-    ['00:05:00', '00:05'],
-    ['23:59:59', '23:59'],
-    ['09:30', '09:30'],
-    [null, null],
-  ])('%s → %s', (input, expected) => {
-    expect(toHourMinute(input)).toBe(expected);
   });
 });

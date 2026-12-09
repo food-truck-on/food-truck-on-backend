@@ -1002,24 +1002,37 @@ POST /api/v1/sessions/:sessionId/close
 GET /api/v1/customer/food-trucks/nearby
 ```
 
-> 인증 불필요
+> 인증 불필요 (`Authorization` 헤더를 보지 않는다. 보내도 무시)
+>
+> - 대상: **오늘(KST) 세션**이 있고, 그 세션의 `status`가 `preparing`·`open`이며, 위치(좌표)가 설정된(`LOCATION-4`) 트럭. `closed` 세션, 지난 날짜 세션, 위치를 정하지 않은 세션은 나오지 않는다. "오늘"은 `STORE-SESSION-1`과 같이 KST 날짜다(KST 자정 = UTC 15:00에 바뀐다).
+> - 거리: 요청 위치(`lat`, `lng`)와 세션 좌표 사이의 하버사인(대원) 거리, 지구 반지름 6,371,008.8m. `distance_m`은 반올림한 정수(m)다. 거리가 `radius` **이하**인 트럭만 넣는다(경계 포함).
+> - 정렬: `distance_m` 오름차순, 같으면 트럭 `id` 오름차순.
+> - 반경 안 트럭이 200개를 넘으면 가까운 200개만 `food_trucks`에 담는다.
+> - `total`은 **반경 안 트럭 전체 수**, `open_count`는 그중 `status`가 `open`인 수다. 200개 이하면 `total`은 `food_trucks`의 개수와 같고, 넘으면 `food_trucks`(200개)보다 크다. 주변에 없으면 `{ "total": 0, "open_count": 0, "food_trucks": [] }`.
+> - 서버는 먼저 요청 위치 둘레의 위·경도 검색 상자로 후보 세션을 최대 999개 고른 뒤 거리로 거른다. 검색 상자 안 후보가 999개를 넘으면 일부(반경 안 트럭 포함)가 빠질 수 있다(서버 경고 로그를 남긴다).
+> - 응답에는 사장님 정보·세션 id를 넣지 않는다. `id`는 푸드트럭 id다.
 
 **Query Parameter**
 
 
 | 이름       | 필수  | 설명                |
 | -------- | --- | ----------------- |
-| `lat`    | O   | 현재 위도             |
-| `lng`    | O   | 현재 경도             |
-| `radius` | X   | 반경(m), 기본값 `1000` |
+| `lat`    | O   | 현재 위도. `-90`~`90`의 10진수(예: `37.5`) |
+| `lng`    | O   | 현재 경도. `-180`~`180`의 10진수(예: `127.5`) |
+| `radius` | X   | 반경(m). `100`~`5000`의 정수, 기본값 `1000` |
+
+- `lat`·`lng`는 부호(`-`)와 소수점만 쓰는 10진수다. 빈 값·공백·문자·`NaN`·`Infinity`·지수 표기(`1e3`)·`+` 부호·여러 번 보낸 값은 400.
+- `37.`·`.5`처럼 소수점 앞이나 뒤에 숫자가 없으면 400.
+- `radius`는 10진 정수만 받는다(`1000.5`·`1000.0`은 400).
+- 정의하지 않은 쿼리 파라미터는 무시한다.
 
 
 **Response 200**
 
 ```json
 {
-  "total": 4,
-  "open_count": 2,
+  "total": 2,
+  "open_count": 1,
   "food_trucks": [
     {
       "id": 1,
@@ -1050,6 +1063,29 @@ GET /api/v1/customer/food-trucks/nearby
 ```
 
 > `share_slug`는 트럭마다 고유한 공유 식별자다. 목록에서 트럭을 누르면 이 값으로 [CUSTOMER-2](#customer-2-내-주변-푸드트럭-상세-조회) `GET /api/v1/customer/food-trucks/:shareSlug`를 호출하거나 공유 페이지 `/t/:slug`로 이동한다.
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `total` | integer | 반경 안 트럭 전체 수(200개를 넘으면 `food_trucks` 개수보다 큼) |
+| `open_count` | integer | 반경 안 트럭 전체 중 `status`가 `open`인 수 |
+| `food_trucks` | array | 반경 안의 트럭. `distance_m` 오름차순(같으면 `id` 오름차순). 200개를 넘으면 가까운 200개만 |
+| `food_trucks[].id` | integer | 푸드트럭 id |
+| `food_trucks[].share_slug` | string | 트럭의 공유 식별자 |
+| `food_trucks[].name` | string | 푸드트럭 이름 |
+| `food_trucks[].status` | string | 오늘 영업 상태. `preparing` \| `open` |
+| `food_trucks[].location_label` | string \| null | 영업 위치 이름 |
+| `food_trucks[].open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `food_trucks[].close_time` | string \| null | 영업 종료 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `food_trucks[].distance_m` | integer | 요청 위치에서의 거리(m, 반올림) |
+| `food_trucks[].latitude` | number | 영업 위치 위도 |
+| `food_trucks[].longitude` | number | 영업 위치 경도 |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `lat`·`lng`가 없거나 10진수가 아니거나 범위를 벗어남, `radius`가 `100`~`5000` 정수가 아님 |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
 
@@ -1154,6 +1190,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | AUTH-1 | `provider_token`의 의미가 없음 | OAuth 인가 코드(`code`) | 프론트가 콜백에서 받은 `code`를 그대로 넘김 |
 | AUTH-2                 | Request Body가 `access_token`           | `refresh_token`        | 설명이 refresh\_token 검증·교체 흐름임          |
 | CUSTOMER-1 | 목록 항목에 `share_slug` 없음 | 항목마다 `share_slug` 추가 | 목록에서 상세(CUSTOMER-2)·공유 페이지로 이동하려면 슬러그가 필요함 |
+| CUSTOMER-1 | 예시가 항목 2개에 `total: 4`, `open_count: 2` | `total: 2`, `open_count: 1` | `total`·`open_count`는 반경 안 트럭 전체 수이고, 예시는 반경 안 트럭이 이 2개뿐인 경우 |
 | LOCATION-1, LOCATION-2 | 일부 예시의 `longitude`가 `37.x`             | `127.x`                | 같은 API 응답 예시는 `127.x`이고, 국내 경도 범위가 맞음 |
 | LOCATION-4 | 본문·응답에 영업 시간 없음 | 선택 필드 `open_time`·`close_time`(`HH:mm`) 추가, 응답에도 포함 | 손님 화면 영업 시간 입력 경로가 없어서 |
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |

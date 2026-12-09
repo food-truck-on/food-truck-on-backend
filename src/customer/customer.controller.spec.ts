@@ -1,0 +1,132 @@
+import {
+  GUARDS_METADATA,
+  HTTP_CODE_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
+} from '@nestjs/common/constants.js';
+import { HttpStatus, RequestMethod } from '@nestjs/common';
+import { CustomerController } from './customer.controller.js';
+import type {
+  CustomerService,
+  NearbyFoodTrucksView,
+} from './customer.service.js';
+
+function handler(name: keyof CustomerController): object {
+  return Object.getOwnPropertyDescriptor(CustomerController.prototype, name)
+    ?.value as object;
+}
+
+const view: NearbyFoodTrucksView = {
+  total: 2,
+  openCount: 1,
+  foodTrucks: [
+    {
+      id: 1,
+      shareSlug: 'takoyaki-dalin',
+      name: '타코야끼 달인',
+      status: 'preparing',
+      locationLabel: '행복아파트 정문 앞',
+      openTime: '16:00',
+      closeTime: null,
+      distanceM: 120,
+      latitude: 37.1234567,
+      longitude: 127.1234567,
+    },
+    {
+      id: 2,
+      shareSlug: 'street-tteokbokki',
+      name: '길거리 떡볶이',
+      status: 'open',
+      locationLabel: null,
+      openTime: null,
+      closeTime: '20:00',
+      distanceM: 280,
+      latitude: 37.2,
+      longitude: 127.2,
+    },
+  ],
+};
+
+describe('CustomerController', () => {
+  it('findNearby 는 쿼리를 넘기고 명세의 키만 snake_case 로 답한다', async () => {
+    const findNearby = vi.fn(async () => view);
+    const controller = new CustomerController({
+      findNearby,
+    } as unknown as CustomerService);
+
+    const result = await controller.findNearby({
+      lat: 37.1,
+      lng: 127.1,
+      radius: 1500,
+    });
+
+    expect(findNearby).toHaveBeenCalledWith({
+      lat: 37.1,
+      lng: 127.1,
+      radius: 1500,
+    });
+    expect(result).toEqual({
+      total: 2,
+      open_count: 1,
+      food_trucks: [
+        {
+          id: 1,
+          share_slug: 'takoyaki-dalin',
+          name: '타코야끼 달인',
+          status: 'preparing',
+          location_label: '행복아파트 정문 앞',
+          open_time: '16:00',
+          close_time: null,
+          distance_m: 120,
+          latitude: 37.1234567,
+          longitude: 127.1234567,
+        },
+        {
+          id: 2,
+          share_slug: 'street-tteokbokki',
+          name: '길거리 떡볶이',
+          status: 'open',
+          location_label: null,
+          open_time: null,
+          close_time: '20:00',
+          distance_m: 280,
+          latitude: 37.2,
+          longitude: 127.2,
+        },
+      ],
+    });
+    expect(Object.keys(result).sort()).toEqual([
+      'food_trucks',
+      'open_count',
+      'total',
+    ]);
+    expect(Object.keys(result.food_trucks[0]).sort()).toEqual([
+      'close_time',
+      'distance_m',
+      'id',
+      'latitude',
+      'location_label',
+      'longitude',
+      'name',
+      'open_time',
+      'share_slug',
+      'status',
+    ]);
+  });
+
+  it('findNearby 는 GET customer/food-trucks/nearby, 200, 가드 없음', () => {
+    const method = handler('findNearby');
+
+    expect(Reflect.getMetadata(METHOD_METADATA, method)).toBe(
+      RequestMethod.GET,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, method)).toBe(
+      'customer/food-trucks/nearby',
+    );
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.OK);
+    expect(
+      Reflect.getMetadata(GUARDS_METADATA, CustomerController),
+    ).toBeUndefined();
+    expect(Reflect.getMetadata(GUARDS_METADATA, method)).toBeUndefined();
+  });
+});

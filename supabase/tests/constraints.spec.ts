@@ -13,6 +13,7 @@ import {
 
 const CHECK_VIOLATION = '23514';
 const UNIQUE_VIOLATION = '23505';
+const NOT_NULL_VIOLATION = '23502';
 
 const count = async (db: PGliteInterface, table: string) =>
   (await one<{ n: number }>(db, `select count(*)::int as n from ${table}`)).n;
@@ -260,6 +261,61 @@ describe('food_trucks 제약', () => {
       code: UNIQUE_VIOLATION,
       constraint: 'food_trucks_share_slug_key',
     });
+  });
+});
+
+describe('locations 제약', () => {
+  const insertLocation = async (truckId: number) =>
+    (
+      await one<{ id: number }>(
+        db(),
+        `insert into locations (food_truck_id, name, address, latitude, longitude)
+         values ($1, '행복아파트 정문', '행복아파트 정문 앞', 37.1234567, 127.1234567)
+         returning id`,
+        [truckId],
+      )
+    ).id;
+
+  it('is_favorite 는 not null boolean, 기본값 false 다', async () => {
+    expect(
+      await one(
+        db(),
+        `select data_type, is_nullable, column_default
+           from information_schema.columns
+          where table_schema = 'public' and table_name = 'locations'
+            and column_name = 'is_favorite'`,
+      ),
+    ).toEqual({
+      data_type: 'boolean',
+      is_nullable: 'NO',
+      column_default: 'false',
+    });
+  });
+
+  it('값 없이 추가하면 false 이고, true·false 로 바꿀 수 있으며 null 은 거부한다', async () => {
+    const { truckId } = await insertTruck(db(), 'a');
+    const id = await insertLocation(truckId);
+    const isFavorite = async () =>
+      (
+        await one<{ is_favorite: boolean }>(
+          db(),
+          'select is_favorite from locations where id = $1',
+          [id],
+        )
+      ).is_favorite;
+
+    expect(await isFavorite()).toBe(false);
+    await db().query('update locations set is_favorite = true where id = $1', [
+      id,
+    ]);
+    expect(await isFavorite()).toBe(true);
+    await db().query('update locations set is_favorite = false where id = $1', [
+      id,
+    ]);
+    expect(await isFavorite()).toBe(false);
+    await expect(
+      db().query('update locations set is_favorite = null where id = $1', [id]),
+    ).rejects.toMatchObject({ code: NOT_NULL_VIOLATION });
   });
 });
 

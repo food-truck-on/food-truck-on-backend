@@ -29,6 +29,7 @@ const location: Location = {
   address: '행복아파트 정문 앞',
   latitude: 37.1234567,
   longitude: 127.1234567,
+  isFavorite: false,
   createdAt: new Date(),
 };
 
@@ -38,6 +39,7 @@ const response = {
   address: '행복아파트 정문 앞',
   latitude: 37.1234567,
   longitude: 127.1234567,
+  is_favorite: false,
 };
 
 function handler(name: keyof LocationsController): object {
@@ -58,6 +60,7 @@ describe('LocationsController', () => {
     expect(Object.keys(result[0]).sort()).toEqual([
       'address',
       'id',
+      'is_favorite',
       'latitude',
       'longitude',
       'name',
@@ -97,6 +100,18 @@ describe('LocationsController', () => {
     expect(remove).toHaveBeenCalledWith(3, 7, 5);
   });
 
+  it('setFavorite 는 트럭·장소·사용자 id 와 본문 값으로 바꾸고 바뀐 장소 전체를 답한다', async () => {
+    const setFavorite = vi.fn(async () => ({ ...location, isFavorite: true }));
+    const controller = new LocationsController({
+      setFavorite,
+    } as unknown as LocationsService);
+
+    await expect(
+      controller.setFavorite(user, 3, 5, { is_favorite: true }),
+    ).resolves.toEqual({ ...response, is_favorite: true });
+    expect(setFavorite).toHaveBeenCalledWith(3, 7, 5, true);
+  });
+
   it('컨트롤러 전체에 JwtAuthGuard 를 쓰고 경로는 food-trucks/:foodTruckId/locations', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, LocationsController)).toEqual([
       JwtAuthGuard,
@@ -110,6 +125,7 @@ describe('LocationsController', () => {
     ['list', RequestMethod.GET, '/', HttpStatus.OK],
     ['add', RequestMethod.POST, '/', HttpStatus.CREATED],
     ['remove', RequestMethod.DELETE, ':locationId', HttpStatus.NO_CONTENT],
+    ['setFavorite', RequestMethod.PATCH, ':locationId/favorite', HttpStatus.OK],
   ])(
     '%s 는 메서드·경로·상태 코드가 명세와 같다',
     (name, method, path, code) => {

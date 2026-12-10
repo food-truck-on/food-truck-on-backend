@@ -16,6 +16,7 @@
 | [LOCATION-2](#location-2-자주-가는-장소-추가)               | POST   | `/api/v1/food-trucks/:foodTruckId/locations`              | 자주 가는 장소 추가     |
 | [LOCATION-3](#location-3-자주-가는-장소-삭제)               | DELETE | `/api/v1/food-trucks/:foodTruckId/locations/:locationId`  | 자주 가는 장소 삭제     |
 | [LOCATION-4](#location-4-오늘-세션-위치-설정)               | PUT    | `/api/v1/sessions/:sessionId/location`                    | 오늘 세션 위치 설정     |
+| [LOCATION-5](#location-5-자주-가는-장소-고정-토글)            | PATCH  | `/api/v1/food-trucks/:foodTruckId/locations/:locationId/favorite` | 자주 가는 장소 고정 토글  |
 | [MENU-1](#menu-1-메뉴-목록-조회)                          | GET    | `/api/v1/food-trucks/:foodTruckId/menus`                  | 메뉴 목록 조회        |
 | [MENU-2](#menu-2-메뉴-추가)                             | POST   | `/api/v1/food-trucks/:foodTruckId/menus`                  | 메뉴 추가           |
 | [MENU-3](#menu-3-메뉴-수정)                             | PUT    | `/api/v1/food-trucks/:foodTruckId/menus/:menuId`          | 메뉴 수정           |
@@ -406,9 +407,10 @@ GET /api/v1/food-trucks/:foodTruckId/locations
 > 인증 필요 (`Authorization: Bearer <access_token>`)
 >
 > - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
-> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3·5 공통 소유자 확인).
 > - 내 푸드트럭의 장소를 **등록 순**(`id` 오름차순)으로 돌려준다. 없으면 빈 배열 `[]`.
 > - `latitude`·`longitude`는 숫자다(DB 에 소수 7자리로 저장된 값).
+> - `is_favorite`: 목록 맨 위 고정(별) 여부(boolean). `LOCATION-5`로 바꾼다. 서버 정렬은 고정 여부와 상관없이 등록 순이고, 고정한 장소를 위로 올리는 것은 프론트가 한다.
 
 **Request Body** 없음
 
@@ -421,14 +423,16 @@ GET /api/v1/food-trucks/:foodTruckId/locations
     "name": "행복아파트 정문",
     "address": "행복아파트 정문 앞",
     "latitude": 37.1234567,
-    "longitude": 127.1234567
+    "longitude": 127.1234567,
+    "is_favorite": false
   },
   {
     "id": 2,
     "name": "중앙공원 주차장",
     "address": "중앙공원 주차장 입구",
     "latitude": 37.2345678,
-    "longitude": 127.2345678
+    "longitude": 127.2345678,
+    "is_favorite": true
   }
 ]
 ```
@@ -454,12 +458,13 @@ POST /api/v1/food-trucks/:foodTruckId/locations
 > 인증 필요 (`Authorization: Bearer <access_token>`)
 >
 > - `:foodTruckId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
-> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3·5 공통 소유자 확인).
 > - `name`: 문자열, **앞뒤 공백을 제거한 뒤 1~30자**. 같은 이름의 장소도 추가할 수 있다.
 > - `address`: 문자열, **앞뒤 공백을 제거한 뒤 1~100자**.
 > - `latitude`: 숫자 -90~90, `longitude`: 숫자 -180~180. 모두 필수이며 문자열(`"37.1"`)은 받지 않는다.
 > - 좌표는 소수 7자리로 저장되며(`numeric(10, 7)`), 응답은 **저장된 값**이다(예: `37.123456789` → `37.1234568`).
 > - 앞뒤 공백을 제거한 `name`·`address`를 저장하고 응답한다.
+> - 새 장소는 고정하지 않은 상태(`is_favorite: false`)로 만들어진다. 본문에 `is_favorite`를 보내도 무시한다(고정은 `LOCATION-5`).
 > - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다.
 
 **Request Body**
@@ -481,7 +486,8 @@ POST /api/v1/food-trucks/:foodTruckId/locations
   "name": "행복아파트 정문",
   "address": "행복아파트 정문 앞",
   "latitude": 37.1234567,
-  "longitude": 127.1234567
+  "longitude": 127.1234567,
+  "is_favorite": false
 }
 ```
 
@@ -506,7 +512,7 @@ DELETE /api/v1/food-trucks/:foodTruckId/locations/:locationId
 > 인증 필요 (`Authorization: Bearer <access_token>`)
 >
 > - `:foodTruckId`·`:locationId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
-> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3 공통 소유자 확인).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3·5 공통 소유자 확인).
 > - 장소가 없거나 **그 트럭의 장소가 아니면** 404 `NOT_FOUND`.
 > - 이 장소를 쓰던 영업 세션은 `location_id`만 비워지고(`on delete set null`), 세션의 `location_label`·좌표는 남는다.
 
@@ -597,6 +603,70 @@ PUT /api/v1/sessions/:sessionId/location
 | 403 | `FORBIDDEN` | 다른 사장님 트럭의 세션 (`내 영업 세션이 아닙니다.`) |
 | 404 | `NOT_FOUND` | 세션이 없음(`영업 세션을 찾을 수 없습니다.`), 또는 `location_id`의 장소가 없거나 그 트럭의 장소가 아님(`장소를 찾을 수 없습니다.`) |
 | 409 | `CONFLICT` | 영업이 종료된(`closed`) 세션이거나, 확인한 뒤 다른 요청이 먼저 영업을 종료함 (`영업이 종료된 세션은 위치를 바꿀 수 없습니다.`) |
+| 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
+
+---
+
+### LOCATION-5. 자주 가는 장소 고정 토글
+
+```
+PATCH /api/v1/food-trucks/:foodTruckId/locations/:locationId/favorite
+```
+
+> 인증 필요 (`Authorization: Bearer <access_token>`)
+>
+> 자주 가는 장소를 목록 맨 위에 고정(별)하거나 해제한다. 고정 여부만 바꾸고 이름·주소·좌표는 그대로 둔다.
+>
+> - `:foodTruckId`·`:locationId`는 양의 정수다. 아니면 400 `BAD_REQUEST`. `0`으로 시작하지 않는 10진 숫자만 받는다(`abc`·`0`·`01`·`1e3`·`+1`·`1.0`·앞뒤 공백은 400).
+> - 푸드트럭이 없으면 404 `NOT_FOUND`, 있지만 내 트럭이 아니면 403 `FORBIDDEN`(LOCATION-1~3·5 공통 소유자 확인).
+> - 장소가 없거나 **그 트럭의 장소가 아니면** 404 `NOT_FOUND`(`장소를 찾을 수 없습니다.`, LOCATION-3과 같음).
+> - `is_favorite`: 필수 boolean. 반전(toggle)이 아니라 **보낸 값으로 설정**한다. 문자열(`"true"`)·숫자(`1`)·`null`·누락은 400.
+> - 같은 값으로 다시 보내도 200 이고 값은 그대로다(멱등).
+> - 고정 개수에는 제한이 없다. 목록(`LOCATION-1`) 정렬은 바뀌지 않는다(등록 순).
+> - 본문 검증(400)은 소유자 확인(403·404)보다 먼저 한다. 정의되지 않은 필드는 무시한다.
+
+**Request Body**
+
+```json
+{
+  "is_favorite": true
+}
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `is_favorite` | boolean | 필수 | `true`면 고정, `false`면 고정 해제 |
+
+**Response 200** (바뀐 장소 전체, `LOCATION-1` 항목과 같은 모양)
+
+```json
+{
+  "id": 1,
+  "name": "행복아파트 정문",
+  "address": "행복아파트 정문 앞",
+  "latitude": 37.1234567,
+  "longitude": 127.1234567,
+  "is_favorite": true
+}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | integer | 장소 id |
+| `name` | string | 장소 이름 |
+| `address` | string | 주소 |
+| `latitude` | number | 저장된 위도(소수 7자리) |
+| `longitude` | number | 저장된 경도(소수 7자리) |
+| `is_favorite` | boolean | 바뀐 고정 여부 |
+
+**에러**
+
+| HTTP Status | code | 설명 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `:foodTruckId`·`:locationId`가 양의 정수가 아니거나, `is_favorite`가 없거나 boolean 이 아님 |
+| 401 | `UNAUTHORIZED` | access_token이 없거나 만료·무효 |
+| 403 | `FORBIDDEN` | 다른 사장님의 푸드트럭 |
+| 404 | `NOT_FOUND` | 푸드트럭이 없거나, 그 트럭의 장소가 아니거나 없음 |
 | 500 | `INTERNAL_SERVER_ERROR` | 서버 내부 오류 (DB 오류 등) |
 
 ---
@@ -921,6 +991,7 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 >   - `open`·`closed`: 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`). `id`는 세션 메뉴 id다. 원본 메뉴를 고치거나 지워도 그날 저장한 이름이 남는다.
 > - `menu_count`는 `menus`의 개수다. `FOOD-TRUCK-1`의 `today_session.menu_count`도 같은 규칙이다.
 > - `date`는 세션 날짜(KST, `YYYY-MM-DD`)다.
+> - `open_time`·`close_time`은 `LOCATION-4`로 저장한 영업 시간이다. `LOCATION-4` 응답과 같은 `HH:mm` 형식이고, 정하지 않았으면 `null`(새로 만든 세션은 둘 다 `null`).
 
 **Request Body** 없음
 
@@ -932,6 +1003,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
   "date": "2026-09-08",
   "status": "preparing",
   "location_label": "행복아파트 정문 앞",
+  "open_time": "11:00",
+  "close_time": "20:00",
   "menu_count": 3,
   "menus": [
     { "id": 1, "name": "타코야끼 8알" },
@@ -947,6 +1020,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 | `date` | string | 세션 날짜(KST, `YYYY-MM-DD`) |
 | `status` | string | `preparing` \| `open` \| `closed`. 새로 만든 세션은 `preparing` |
 | `location_label` | string \| null | 영업 위치 이름. 아직 정하지 않았으면 `null` |
+| `open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `close_time` | string \| null | 영업 종료 시간(`HH:mm`). 정하지 않았으면 `null` |
 | `menu_count` | integer | `menus`의 개수 |
 | `menus` | array | `{ id, name }` 목록. `preparing`이면 판매 중 메뉴(메뉴 id), `open`·`closed`면 세션 메뉴 스냅샷(세션 메뉴 id). `id` 오름차순 |
 
@@ -1572,10 +1647,12 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | CUSTOMER-1 | 목록 항목에 `share_slug` 없음 | 항목마다 `share_slug` 추가 | 목록에서 상세(CUSTOMER-2)·공유 페이지로 이동하려면 슬러그가 필요함 |
 | CUSTOMER-1 | 예시가 항목 2개에 `total: 4`, `open_count: 2` | `total: 2`, `open_count: 1` | `total`·`open_count`는 반경 안 트럭 전체 수이고, 예시는 반경 안 트럭이 이 2개뿐인 경우 |
 | LOCATION-1, LOCATION-2 | 일부 예시의 `longitude`가 `37.x`             | `127.x`                | 같은 API 응답 예시는 `127.x`이고, 국내 경도 범위가 맞음 |
+| LOCATION-1, LOCATION-2, LOCATION-5 | 장소 고정(별) 기능·필드 없음 | `PATCH /api/v1/food-trucks/:foodTruckId/locations/:locationId/favorite`(`is_favorite`) 추가, `LOCATION-1`·`LOCATION-2` 응답에 `is_favorite` 추가 | 원문에 없음. 프론트에서 자주 가는 장소를 목록 맨 위에 고정하는 상태를 서버에 저장하려고 |
 | LOCATION-4 | 본문·응답에 영업 시간 없음 | 선택 필드 `open_time`·`close_time`(`HH:mm`) 추가, 응답에도 포함 | 손님 화면 영업 시간 입력 경로가 없어서 |
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
 | STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |
+| STORE-SESSION-1 | 응답에 영업 시간 없음 | `open_time`·`close_time`(`HH:mm` 또는 `null`) 추가 | LOCATION-4 로 저장한 영업 시간을 사장님 홈에서 다시 보여 주려고 |
 | STORE-SESSION-2 | `share_url` 예시가 `https://오늘어디서팔아요.kr/tk-달인-오늘` | 프론트 origin + `/t/{share_slug}` | `FOOD-TRUCK-1`·`FOOD-TRUCK-2`의 `share_url`과 같은 공유 페이지 주소 규칙에 맞춤 |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | FOOD-TRUCK-3 | 트럭 이름·소개글 수정 API 없음, 트럭에 소개글 필드 없음 | `PUT /api/v1/food-trucks/:foodTruckId`(`name`·`description`) 추가, `FOOD-TRUCK-1~3`·`CUSTOMER-2` 응답에 `description` 추가, 등록(`FOOD-TRUCK-2`)에 선택 `description` 추가 | 원문에 없음. 등록 뒤 이름을 바꿀 방법이 없고, 손님 공유 페이지에 보여 줄 트럭 소개가 필요함 |

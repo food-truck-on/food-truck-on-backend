@@ -46,6 +46,22 @@ export class TodaySessionResponseDto {
   })
   location_label: string | null;
 
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '11:00',
+    description: '영업 시작 시간(HH:mm). 정하지 않았으면 null',
+  })
+  open_time: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '20:00',
+    description: '영업 종료 시간(HH:mm). 정하지 않았으면 null',
+  })
+  close_time: string | null;
+
   @ApiProperty({ example: 2, description: 'menus 의 개수' })
   menu_count: number;
 

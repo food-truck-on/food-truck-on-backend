@@ -231,6 +231,34 @@ describe('Session location (e2e)', () => {
       });
     });
 
+    it('설정한 영업 시간이 STORE-SESSION-1 에 HH:mm 으로 보이고, 비우면 null 이다', async () => {
+      const { bearer, truckId } = await owner();
+      const sessionId = await todaySession(truckId, bearer);
+      const getToday = () =>
+        request(app.getHttpServer())
+          .get(`/api/v1/food-trucks/${truckId}/sessions/today`)
+          .set('Authorization', bearer)
+          .expect(200);
+
+      const before = await getToday();
+      await put(sessionId, BODY, bearer).expect(200);
+      const set = await getToday();
+      await put(
+        sessionId,
+        { ...BODY, open_time: null, close_time: null },
+        bearer,
+      ).expect(200);
+      const cleared = await getToday();
+
+      expect(before.body).toMatchObject({ open_time: null, close_time: null });
+      expect(set.body).toMatchObject({
+        id: sessionId,
+        open_time: '11:00',
+        close_time: '20:00',
+      });
+      expect(cleared.body).toMatchObject({ open_time: null, close_time: null });
+    });
+
     it('location_id 를 생략하면 지정 장소 없이(null) 직접 입력 위치로 저장한다', async () => {
       const { bearer, truckId } = await owner();
       const sessionId = await todaySession(truckId, bearer);

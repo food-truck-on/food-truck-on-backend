@@ -13,7 +13,7 @@ export interface NewLocation {
   longitude: number;
 }
 
-/** 자주 가는 장소 (LOCATION-1~3). 모든 메서드는 먼저 트럭 소유자를 확인한다(없음 404, 남의 것 403). */
+/** 자주 가는 장소 (LOCATION-1~3, 5). 모든 메서드는 먼저 트럭 소유자를 확인한다(없음 404, 남의 것 403). */
 @Injectable()
 export class LocationsService {
   constructor(
@@ -51,5 +51,27 @@ export class LocationsService {
     if (!deleted) {
       throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
     }
+  }
+
+  /**
+   * LOCATION-5. 고정(별) 여부를 바꾸고 바뀐 장소를 돌려준다. 같은 값으로 다시 보내도 그대로 성공한다(멱등).
+   * 그 트럭의 장소가 아니거나 없으면 404.
+   */
+  async setFavorite(
+    foodTruckId: number,
+    ownerId: number,
+    locationId: number,
+    isFavorite: boolean,
+  ): Promise<Location> {
+    await this.ownership.assertOwned(foodTruckId, ownerId);
+    const updated = await this.locations.setFavorite(
+      foodTruckId,
+      locationId,
+      isFavorite,
+    );
+    if (!updated) {
+      throw new NotFoundException(LOCATION_NOT_FOUND_MESSAGE);
+    }
+    return updated;
   }
 }

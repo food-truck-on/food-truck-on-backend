@@ -921,6 +921,7 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 >   - `open`·`closed`: 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`). `id`는 세션 메뉴 id다. 원본 메뉴를 고치거나 지워도 그날 저장한 이름이 남는다.
 > - `menu_count`는 `menus`의 개수다. `FOOD-TRUCK-1`의 `today_session.menu_count`도 같은 규칙이다.
 > - `date`는 세션 날짜(KST, `YYYY-MM-DD`)다.
+> - `open_time`·`close_time`은 `LOCATION-4`로 저장한 영업 시간이다. `LOCATION-4` 응답과 같은 `HH:mm` 형식이고, 정하지 않았으면 `null`(새로 만든 세션은 둘 다 `null`).
 
 **Request Body** 없음
 
@@ -932,6 +933,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
   "date": "2026-09-08",
   "status": "preparing",
   "location_label": "행복아파트 정문 앞",
+  "open_time": "11:00",
+  "close_time": "20:00",
   "menu_count": 3,
   "menus": [
     { "id": 1, "name": "타코야끼 8알" },
@@ -947,6 +950,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 | `date` | string | 세션 날짜(KST, `YYYY-MM-DD`) |
 | `status` | string | `preparing` \| `open` \| `closed`. 새로 만든 세션은 `preparing` |
 | `location_label` | string \| null | 영업 위치 이름. 아직 정하지 않았으면 `null` |
+| `open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `close_time` | string \| null | 영업 종료 시간(`HH:mm`). 정하지 않았으면 `null` |
 | `menu_count` | integer | `menus`의 개수 |
 | `menus` | array | `{ id, name }` 목록. `preparing`이면 판매 중 메뉴(메뉴 id), `open`·`closed`면 세션 메뉴 스냅샷(세션 메뉴 id). `id` 오름차순 |
 
@@ -1576,6 +1581,7 @@ Notion 원문의 오타나 앞뒤가 맞지 않는 부분을 아래처럼 정리
 | MENU-6                 | 표는 `PUT`, 본문은 `POST`                   | `PUT`                  | 표의 유형을 기준으로 함                         |
 | MENU-6                 | 품절 시 `sold_out_date = null`, 해제 시 `오늘` | 품절 시 `오늘`, 해제 시 `null` | 응답 예시(`is_sold_out: true` + 날짜)와 맞춤   |
 | STORE-SESSION-1 | 예시 `menus`가 `[{ "id": 1, "name": "타코야끼 8알 외 2개" }]` 요약 | `menus`는 메뉴 목록(`{ id, name }`마다 한 개), `menu_count`는 그 개수 | `menu_count`와 맞고, 요약 문구는 프론트가 목록으로 만들 수 있음 |
+| STORE-SESSION-1 | 응답에 영업 시간 없음 | `open_time`·`close_time`(`HH:mm` 또는 `null`) 추가 | LOCATION-4 로 저장한 영업 시간을 사장님 홈에서 다시 보여 주려고 |
 | STORE-SESSION-2 | `share_url` 예시가 `https://오늘어디서팔아요.kr/tk-달인-오늘` | 프론트 origin + `/t/{share_slug}` | `FOOD-TRUCK-1`·`FOOD-TRUCK-2`의 `share_url`과 같은 공유 페이지 주소 규칙에 맞춤 |
 | STORE-SESSION-3        | 표의 경로가 `/api/v1/session/...`           | `/api/v1/sessions/...` | 본문 경로와 다른 세션 API의 복수형에 맞춤             |
 | FOOD-TRUCK-3 | 트럭 이름·소개글 수정 API 없음, 트럭에 소개글 필드 없음 | `PUT /api/v1/food-trucks/:foodTruckId`(`name`·`description`) 추가, `FOOD-TRUCK-1~3`·`CUSTOMER-2` 응답에 `description` 추가, 등록(`FOOD-TRUCK-2`)에 선택 `description` 추가 | 원문에 없음. 등록 뒤 이름을 바꿀 방법이 없고, 손님 공유 페이지에 보여 줄 트럭 소개가 필요함 |

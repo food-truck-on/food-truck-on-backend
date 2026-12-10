@@ -161,6 +161,8 @@ describe('SessionsService.getToday', () => {
       date: today,
       status: 'preparing',
       locationLabel: null,
+      openTime: null,
+      closeTime: null,
       menuCount: 2,
       menus: [
         { id: 1, name: '타코야끼 8알' },
@@ -186,6 +188,26 @@ describe('SessionsService.getToday', () => {
       menus: [],
     });
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('세션에 저장한 영업 시간을 HH:mm 으로 돌려준다', async () => {
+    const { service } = setup({
+      found: [session({ openTime: '11:00:00', closeTime: '20:30:00' })],
+    });
+
+    const view = await service.getToday(3, 7, now);
+
+    expect(view).toMatchObject({ openTime: '11:00', closeTime: '20:30' });
+  });
+
+  it('영업 시간을 정하지 않았으면 openTime·closeTime 은 null 이다', async () => {
+    const { service } = setup({
+      found: [session({ openTime: null, closeTime: null })],
+    });
+
+    const view = await service.getToday(3, 7, now);
+
+    expect(view).toMatchObject({ openTime: null, closeTime: null });
   });
 
   it('"오늘"은 KST 날짜다 (UTC 15:00 이 지나면 다음 날)', async () => {

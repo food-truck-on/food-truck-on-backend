@@ -30,6 +30,8 @@ const view: TodaySessionView = {
   date: '2026-12-09',
   status: 'preparing',
   locationLabel: null,
+  openTime: null,
+  closeTime: null,
   menuCount: 2,
   menus: [
     { id: 1, name: '타코야끼 8알' },
@@ -56,6 +58,8 @@ describe('SessionsController', () => {
       date: '2026-12-09',
       status: 'preparing',
       location_label: null,
+      open_time: null,
+      close_time: null,
       menu_count: 2,
       menus: [
         { id: 1, name: '타코야끼 8알' },
@@ -63,14 +67,31 @@ describe('SessionsController', () => {
       ],
     });
     expect(Object.keys(result).sort()).toEqual([
+      'close_time',
       'date',
       'id',
       'location_label',
       'menu_count',
       'menus',
+      'open_time',
       'status',
     ]);
     expect(getToday).toHaveBeenCalledWith(3, 7);
+  });
+
+  it('getToday 는 영업 시간을 open_time·close_time 으로 그대로 답한다', async () => {
+    const getToday = vi.fn(async () => ({
+      ...view,
+      openTime: '11:00',
+      closeTime: '20:00',
+    }));
+    const controller = new SessionsController({
+      getToday,
+    } as unknown as SessionsService);
+
+    const result = await controller.getToday(user, 3);
+
+    expect(result).toMatchObject({ open_time: '11:00', close_time: '20:00' });
   });
 
   it('getToday 는 GET food-trucks/:foodTruckId/sessions/today, 200, JwtAuthGuard 다', () => {

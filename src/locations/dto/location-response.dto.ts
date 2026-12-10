@@ -27,4 +27,11 @@ export class LocationResponseDto {
     description: '경도 (소수 7자리로 저장된 값)',
   })
   longitude: number;
+
+  @ApiProperty({
+    example: false,
+    description:
+      '목록 맨 위 고정(별) 여부. 새 장소는 false. 목록 정렬에는 영향이 없다(id 오름차순)',
+  })
+  is_favorite: boolean;
 }

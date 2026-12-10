@@ -21,6 +21,12 @@ export interface LocationRow {
   address: string;
   latitude: number | string;
   longitude: number | string;
+  /**
+   * 마이그레이션 적용 전 DB 에서는 없을 수 있어 선택으로 둔다(없으면 false).
+   * 한계: 그 상태에서 목록(LOCATION-1)은 모두 false 로 보이지만,
+   * 고정 변경(LOCATION-5)은 컬럼이 없어 Supabase 오류 → 500 이 난다. 마이그레이션을 먼저 적용할 것.
+   */
+  is_favorite?: boolean | null;
   created_at: string;
 }
 
@@ -37,6 +43,7 @@ export function toLocation(row: LocationRow): Location {
     address: row.address,
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
+    isFavorite: row.is_favorite ?? false,
     createdAt: new Date(row.created_at),
   };
 }
@@ -119,6 +126,28 @@ export class LocationsRepository {
       throw this.fail('deleteInFoodTruck', error);
     }
     return (data ?? []).length > 0;
+  }
+
+  /**
+   * 트럭의 장소 하나의 고정(별) 여부를 바꾸고 바뀐 행을 돌려준다(LOCATION-5).
+   * 같은 값이어도 그대로 덮어쓴다(멱등). 행이 없으면(없는 id 이거나 다른 트럭의 장소) null.
+   */
+  async setFavorite(
+    foodTruckId: number,
+    locationId: number,
+    isFavorite: boolean,
+  ): Promise<Location | null> {
+    const { data, error } = await this.client
+      .from(TABLE)
+      .update({ is_favorite: isFavorite })
+      .eq('id', locationId)
+      .eq('food_truck_id', foodTruckId)
+      .select('*');
+    if (error) {
+      throw this.fail('setFavorite', error);
+    }
+    const [updated] = (data ?? []) as LocationRow[];
+    return updated ? toLocation(updated) : null;
   }
 
   private fail(

@@ -26,6 +26,7 @@ Supabase SQL 편집기 또는 `supabase db push` 로 파일명 순서대로 적�
 | `20261210000000_add_food_truck_description.sql` | `food_trucks.description` 컬럼, `food_trucks_description_length_check` 제약 |
 | `20261211000000_create_purge_stale_subscriptions.sql` | DB 함수 `purge_stale_subscriptions` 와 실행 권한 |
 | `20261212000000_create_push_deliveries.sql` | `push_deliveries` 테이블과 인덱스, RLS, DB 함수 `claim_push_deliveries` 와 실행 권한 |
+| `20261213000000_add_locations_is_favorite.sql` | `locations.is_favorite` 컬럼(`not null default false`) |
 
 ### 1.2 테이블 한눈에 보기
 
@@ -97,6 +98,7 @@ erDiagram
         numeric latitude
         numeric longitude
         timestamptz created_at
+        boolean is_favorite
     }
     menus {
         bigint id PK
@@ -229,6 +231,7 @@ erDiagram
 | `latitude` | `numeric(10, 7)` | | | check `latitude between -90 and 90` | 위도 |
 | `longitude` | `numeric(10, 7)` | | | check `longitude between -180 and 180` | 경도 |
 | `created_at` | `timestamptz` | | `now()` | | |
+| `is_favorite` | `boolean` | | `false` | | 목록 맨 위 고정(별) 여부. `LOCATION-5` 로 바꾼다. 서버 목록 정렬(`id` 오름차순)에는 쓰지 않는다 |
 
 - 인덱스: `locations_food_truck_id_idx (food_truck_id)`
 - updated_at 트리거: 없음(`updated_at` 컬럼 없음)
@@ -462,6 +465,6 @@ RPC 가 아니라 트리거 전용 함수다(`returns trigger`, `set search_path
 - **DB 함수 실행 권한**: 4개 RPC 모두 `revoke execute ... from public, anon, authenticated` 후 `grant execute ... to service_role` 이다. `security invoker` 라 호출자(`service_role`) 권한으로 실행된다.
 - **검증**: `supabase/tests/`(PGlite, `npm test` 에 포함)가 마이그레이션을 실제로 적용해 위 내용을 확인한다.
   - `privileges.spec.ts`: 모든 `public` 테이블의 RLS, RPC 실행 권한이 `service_role` 에만 있음
-  - `constraints.spec.ts`: unique·check·cascade·set null·updated_at 트리거
+  - `constraints.spec.ts`: unique·check·not null·기본값·cascade·set null·updated_at 트리거
   - `open-store-session.spec.ts`, `import-yesterday-menus.spec.ts`, `purge-stale-subscriptions.spec.ts`, `push-deliveries.spec.ts`: DB 함수 동작
   - `migrations-reapply.spec.ts`: 마이그레이션 재적용(멱등)

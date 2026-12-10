@@ -27,6 +27,7 @@ Supabase SQL 편집기 또는 `supabase db push` 로 파일명 순서대로 적�
 | `20261211000000_create_purge_stale_subscriptions.sql` | DB 함수 `purge_stale_subscriptions` 와 실행 권한 |
 | `20261212000000_create_push_deliveries.sql` | `push_deliveries` 테이블과 인덱스, RLS, DB 함수 `claim_push_deliveries` 와 실행 권한 |
 | `20261213000000_add_locations_is_favorite.sql` | `locations.is_favorite` 컬럼(`not null default false`) |
+| `20261214000000_reconcile_legacy_tables.sql` | 예전(TypeORM) 테이블이 있던 DB 보정: `food_trucks.share_slug`·`food_trucks_owner_id_key`·`food_trucks_share_slug_key`, 예전 `session_menus` → `legacy_session_menus` 후 새 `session_menus`, `users_provider_provider_id_key`·`users_refresh_token_pair_check`(`not valid`). 새 DB 에서는 아무것도 바꾸지 않는다([1.4](#14-운영-db-의-예전-typeorm-테이블과의-차이)) |
 
 ### 1.2 테이블 한눈에 보기
 
@@ -50,6 +51,20 @@ Supabase SQL 편집기 또는 `supabase db push` 로 파일명 순서대로 적�
 - `updated_at` 이 있는 테이블은 `before update` 트리거가 `public.set_updated_at()` 으로 `updated_at = now()` 를 넣는다(표의 "updated_at 트리거" 참고).
 - 위도·경도는 `numeric(10, 7)` 이고 위도 `-90 ~ 90`, 경도 `-180 ~ 180` check 가 걸려 있다.
 - 모든 FK 는 `on delete cascade` 또는 `on delete set null` 이다. 부모 행을 지울 때 FK 때문에 거절되는 경우는 없다([4장](#4-삭제-연쇄-요약)).
+
+### 1.4 운영 DB 의 예전(TypeORM) 테이블과의 차이
+
+이 문서의 2~6장은 마이그레이션으로 처음부터 만든 DB(새 DB) 기준이다. 운영 Supabase 에는 예전(TypeORM) 백엔드가 만든 `users`·`food_trucks`·`session_menus`(와 `daily_sessions`·`menu_items` 등)가 먼저 있었고, 20261207·20261208 의 `create table if not exists` 가 이 세 테이블을 건너뛰었다. `20261214000000_reconcile_legacy_tables.sql` 이 기존 데이터를 살리며 서버가 쓰는 컬럼·제약 이름을 맞춘다. 보정 뒤에도 남는 차이(서버 동작에는 영향 없음)는 다음과 같다.
+
+| 테이블 | 운영에 남는 차이 |
+|---|---|
+| `users` | `id` 가 `integer`(serial, 시퀀스 `users_id_seq`). `provider` 가 enum 이고 `provider_id`·`nickname` 이 `varchar`, 시각이 `timestamp`(시간대 없음). 예전 컬럼 `access_token`·`deleted_at` 이 더 있다. PK 이름이 `PK_…`, `provider_id` 만의 unique `UQ_…` 가 더 있다. `users_provider_check` 는 없다(enum 이 값을 제한한다). `users_refresh_token_pair_check` 는 `not valid`(보정 뒤 쓰는 행부터 검사) |
+| `food_trucks` | `id`·`owner_id` 가 `integer`, `name` 이 `varchar`, 시각이 `timestamp`. PK·FK 이름이 `PK_…`·`FK_…`. 예전 공유 주소 `share_url`(`varchar`, unique `UQ_…`)이 null 허용으로 남는다(새 트럭은 `null`). 보정 때 기존 트럭에 새 `share_slug` 를 만들었으므로 예전 공유 링크는 쓸 수 없다 |
+| `legacy_session_menus` | 예전 `session_menus` 를 이름만 바꿔 보존한 것(행·PK·FK 그대로, 시퀀스 `legacy_session_menus_id_seq`, 인덱스 `legacy_session_menus_session_id_idx`). `session_id` → `daily_sessions`, `menu_item_id` → `menu_items`, `is_sold_out`. RLS 켜짐·정책 없음. 서버는 쓰지 않는다 |
+| `session_menus` | 보정 때 20261208 과 같은 정의로 새로 만들었다(비어 있는 상태로 시작) |
+
+- `daily_sessions`·`menu_items` 등 그 밖의 예전 테이블과 그 RLS 여부는 이 마이그레이션의 범위 밖이다.
+- 예전 테이블을 운영과 같은 구조로 만든 뒤 마이그레이션 전체를 적용하는 테스트: `supabase/tests/legacy-reconcile.spec.ts`.
 
 ---
 
@@ -468,3 +483,4 @@ RPC 가 아니라 트리거 전용 함수다(`returns trigger`, `set search_path
   - `constraints.spec.ts`: unique·check·not null·기본값·cascade·set null·updated_at 트리거
   - `open-store-session.spec.ts`, `import-yesterday-menus.spec.ts`, `purge-stale-subscriptions.spec.ts`, `push-deliveries.spec.ts`: DB 함수 동작
   - `migrations-reapply.spec.ts`: 마이그레이션 재적용(멱등)
+  - `legacy-reconcile.spec.ts`: 예전(TypeORM) 테이블 위 적용과 20261214 보정([1.4](#14-운영-db-의-예전-typeorm-테이블과의-차이))

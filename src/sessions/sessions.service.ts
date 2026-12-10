@@ -64,6 +64,10 @@ export interface TodaySessionView {
   date: string;
   status: StoreSessionStatus;
   locationLabel: string | null;
+  /** 영업 시작 시간(`HH:mm`). 정하지 않았으면 null */
+  openTime: string | null;
+  /** 영업 종료 시간(`HH:mm`). 정하지 않았으면 null */
+  closeTime: string | null;
   /** `menus` 의 길이 */
   menuCount: number;
   menus: TodaySessionMenuView[];
@@ -144,6 +148,8 @@ export class SessionsService {
       date: session.sessionDate,
       status: session.status,
       locationLabel: session.locationLabel,
+      openTime: toHourMinute(session.openTime),
+      closeTime: toHourMinute(session.closeTime),
       menuCount: menus.length,
       menus,
     };

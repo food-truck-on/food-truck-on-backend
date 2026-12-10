@@ -144,15 +144,19 @@ describe('Sessions (e2e)', () => {
         date: TODAY,
         status: 'preparing',
         location_label: null,
+        open_time: null,
+        close_time: null,
         menu_count: 0,
         menus: [],
       });
       expect(Object.keys(res.body).sort()).toEqual([
+        'close_time',
         'date',
         'id',
         'location_label',
         'menu_count',
         'menus',
+        'open_time',
         'status',
       ]);
       expect([...sessions.sessions.values()]).toEqual([
@@ -298,6 +302,8 @@ describe('Sessions (e2e)', () => {
         date: TODAY,
         status: 'open',
         location_label: '행복아파트 정문 앞',
+        open_time: null,
+        close_time: null,
         menu_count: 2,
         menus: [
           { id: s1.id, name: '타코야끼 8알' },
@@ -492,19 +498,21 @@ describe('Sessions (e2e)', () => {
     expect(
       Object.keys(schemas.TodaySessionResponseDto.properties).sort(),
     ).toEqual([
+      'close_time',
       'date',
       'id',
       'location_label',
       'menu_count',
       'menus',
+      'open_time',
       'status',
     ]);
-    expect(
-      schemas.TodaySessionResponseDto.properties.location_label,
-    ).toMatchObject({
-      type: 'string',
-      nullable: true,
-    });
+    for (const key of ['location_label', 'open_time', 'close_time']) {
+      expect(schemas.TodaySessionResponseDto.properties[key]).toMatchObject({
+        type: 'string',
+        nullable: true,
+      });
+    }
     expect(schemas.TodaySessionResponseDto.properties.menus).toMatchObject({
       type: 'array',
       items: { $ref: '#/components/schemas/TodaySessionMenuDto' },

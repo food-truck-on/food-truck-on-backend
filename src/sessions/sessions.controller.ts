@@ -95,6 +95,8 @@ export class SessionsController {
       date: session.date,
       status: session.status,
       location_label: session.locationLabel,
+      open_time: session.openTime,
+      close_time: session.closeTime,
       menu_count: session.menuCount,
       menus: session.menus.map((menu) => ({ id: menu.id, name: menu.name })),
     };

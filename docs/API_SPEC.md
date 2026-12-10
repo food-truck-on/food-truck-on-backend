@@ -921,6 +921,7 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 >   - `open`·`closed`: 오픈 때 저장한 **세션 메뉴 스냅샷**(`session_menus`). `id`는 세션 메뉴 id다. 원본 메뉴를 고치거나 지워도 그날 저장한 이름이 남는다.
 > - `menu_count`는 `menus`의 개수다. `FOOD-TRUCK-1`의 `today_session.menu_count`도 같은 규칙이다.
 > - `date`는 세션 날짜(KST, `YYYY-MM-DD`)다.
+> - `open_time`·`close_time`은 `LOCATION-4`로 저장한 영업 시간이다. `LOCATION-4` 응답과 같은 `HH:mm` 형식이고, 정하지 않았으면 `null`(새로 만든 세션은 둘 다 `null`).
 
 **Request Body** 없음
 
@@ -932,6 +933,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
   "date": "2026-09-08",
   "status": "preparing",
   "location_label": "행복아파트 정문 앞",
+  "open_time": "11:00",
+  "close_time": "20:00",
   "menu_count": 3,
   "menus": [
     { "id": 1, "name": "타코야끼 8알" },
@@ -947,6 +950,8 @@ GET /api/v1/food-trucks/:foodTruckId/sessions/today
 | `date` | string | 세션 날짜(KST, `YYYY-MM-DD`) |
 | `status` | string | `preparing` \| `open` \| `closed`. 새로 만든 세션은 `preparing` |
 | `location_label` | string \| null | 영업 위치 이름. 아직 정하지 않았으면 `null` |
+| `open_time` | string \| null | 영업 시작 시간(`HH:mm`). 정하지 않았으면 `null` |
+| `close_time` | string \| null | 영업 종료 시간(`HH:mm`). 정하지 않았으면 `null` |
 | `menu_count` | integer | `menus`의 개수 |
 | `menus` | array | `{ id, name }` 목록. `preparing`이면 판매 중 메뉴(메뉴 id), `open`·`closed`면 세션 메뉴 스냅샷(세션 메뉴 id). `id` 오름차순 |
 

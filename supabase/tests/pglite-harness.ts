@@ -73,10 +73,19 @@ export async function applyMigrations(
   }
 }
 
-/** 역할을 만들고 모든 마이그레이션을 적용한 새 DB. 다 쓰면 close() 한다. */
-export async function createMigratedDb(): Promise<PGlite> {
+/**
+ * Supabase 기본 역할·권한만 갖춘(마이그레이션 전) 새 DB. 다 쓰면 close() 한다.
+ * 마이그레이션 앞에 다른 SQL(예: 운영의 예전 테이블)을 먼저 실행해야 하는 테스트가 쓴다.
+ */
+export async function createSupabaseDb(): Promise<PGlite> {
   const db = new PGlite();
   await db.exec(SUPABASE_ROLES_SQL);
+  return db;
+}
+
+/** 역할을 만들고 모든 마이그레이션을 적용한 새 DB. 다 쓰면 close() 한다. */
+export async function createMigratedDb(): Promise<PGlite> {
+  const db = await createSupabaseDb();
   await applyMigrations(db);
   return db;
 }

@@ -19,6 +19,7 @@ function fakeClient(result: { data: unknown; error: unknown }) {
   for (const method of [
     'select',
     'insert',
+    'update',
     'delete',
     'eq',
     'order',
@@ -46,6 +47,7 @@ const row: LocationRow = {
   address: '행복아파트 정문 앞',
   latitude: 37.1234567,
   longitude: 127.1234567,
+  is_favorite: false,
   created_at: '2026-12-09T00:00:00.000Z',
 };
 
@@ -83,6 +85,7 @@ describe('LocationsRepository', () => {
         address: '행복아파트 정문 앞',
         latitude: 37.1234567,
         longitude: 127.1234567,
+        isFavorite: false,
         createdAt: new Date('2026-12-09T00:00:00.000Z'),
       },
     ]);
@@ -115,6 +118,20 @@ describe('LocationsRepository', () => {
 
     expect(location.latitude).toBe(37.1234567);
     expect(location.longitude).toBe(127.1234567);
+  });
+
+  it.each<[string, unknown]>([
+    ['없으면(마이그레이션 전)', undefined],
+    ['null 이면', null],
+  ])('is_favorite 가 %s false 로 본다', async (_label, isFavorite) => {
+    const { client } = fakeClient({
+      data: [{ ...row, is_favorite: isFavorite }],
+      error: null,
+    });
+
+    const [location] = await new LocationsRepository(client).findByFoodTruck(3);
+
+    expect(location.isFavorite).toBe(false);
   });
 
   it('create 는 snake_case 로 넣고 저장된 행을 돌려준다', async () => {
@@ -208,11 +225,59 @@ describe('LocationsRepository', () => {
     ).resolves.toBe(false);
   });
 
+  it.each([true, false])(
+    'setFavorite 는 id 와 food_truck_id 로 is_favorite=%s 를 고치고 바뀐 행을 돌려준다',
+    async (isFavorite) => {
+      const { client, calls } = fakeClient({
+        data: [{ ...row, id: 5, is_favorite: isFavorite }],
+        error: null,
+      });
+
+      const location = await new LocationsRepository(client).setFavorite(
+        3,
+        5,
+        isFavorite,
+      );
+
+      expect(location).toMatchObject({ id: 5, foodTruckId: 3, isFavorite });
+      expect(calls.map((c) => c.method)).toEqual([
+        'from',
+        'update',
+        'eq',
+        'eq',
+        'select',
+      ]);
+      expect(calls).toContainEqual({ method: 'from', args: ['locations'] });
+      expect(calls).toContainEqual({
+        method: 'update',
+        args: [{ is_favorite: isFavorite }],
+      });
+      expect(calls).toContainEqual({ method: 'eq', args: ['id', 5] });
+      expect(calls).toContainEqual({
+        method: 'eq',
+        args: ['food_truck_id', 3],
+      });
+      expect(calls).toContainEqual({ method: 'select', args: ['*'] });
+    },
+  );
+
+  it.each<[string, unknown]>([
+    ['빈 배열', []],
+    ['null', null],
+  ])('setFavorite 는 바뀐 행이 %s 이면 null', async (_label, data) => {
+    const { client } = fakeClient({ data, error: null });
+
+    await expect(
+      new LocationsRepository(client).setFavorite(3, 5, true),
+    ).resolves.toBeNull();
+  });
+
   it.each<[string, (repo: LocationsRepository) => Promise<unknown>]>([
     ['findByFoodTruck', (repo) => repo.findByFoodTruck(3)],
     ['create', (repo) => repo.create(input)],
     ['deleteInFoodTruck', (repo) => repo.deleteInFoodTruck(3, 5)],
     ['findInFoodTruck', (repo) => repo.findInFoodTruck(3, 1)],
+    ['setFavorite', (repo) => repo.setFavorite(3, 5, true)],
   ])(
     '%s 는 Supabase 오류를 원문 없이 InternalServerErrorException 으로 바꾸고 로그에 남긴다',
     async (_name, run) => {

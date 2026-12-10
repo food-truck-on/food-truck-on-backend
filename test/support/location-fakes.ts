@@ -37,6 +37,7 @@ export class InMemoryLocationsRepository {
       ...input,
       latitude: toNumeric7(input.latitude),
       longitude: toNumeric7(input.longitude),
+      isFavorite: false,
       createdAt: new Date(),
     };
     this.locations.set(location.id, location);
@@ -51,6 +52,20 @@ export class InMemoryLocationsRepository {
     }
     this.locations.delete(locationId);
     return Promise.resolve(true);
+  }
+
+  setFavorite(
+    foodTruckId: number,
+    locationId: number,
+    isFavorite: boolean,
+  ): Promise<Location | null> {
+    const location = this.locations.get(locationId);
+    if (!location || location.foodTruckId !== foodTruckId) {
+      return Promise.resolve(null);
+    }
+    const updated: Location = { ...location, isFavorite };
+    this.locations.set(locationId, updated);
+    return Promise.resolve({ ...updated });
   }
 
   clear(): void {

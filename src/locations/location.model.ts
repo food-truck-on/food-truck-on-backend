@@ -6,6 +6,8 @@ export interface Location {
   address: string;
   latitude: number;
   longitude: number;
+  /** 목록 맨 위 고정(별) 여부. 새 장소는 false */
+  isFavorite: boolean;
   createdAt: Date;
 }
 

@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -30,6 +31,7 @@ import { PositiveIntParam } from '../common/decorators/positive-int-param.decora
 import type { User } from '../users/user.model.js';
 import { CreateLocationRequestDto } from './dto/create-location-request.dto.js';
 import { LocationResponseDto } from './dto/location-response.dto.js';
+import { UpdateLocationFavoriteRequestDto } from './dto/update-location-favorite-request.dto.js';
 import type { Location } from './location.model.js';
 import { LocationsService } from './locations.service.js';
 
@@ -41,6 +43,11 @@ const FOOD_TRUCK_ID_PARAM = {
   schema: { type: 'integer', minimum: 1 },
   description: '푸드트럭 id (양의 정수)',
 } satisfies ApiParamOptions;
+const LOCATION_ID_PARAM = {
+  name: 'locationId',
+  schema: { type: 'integer', minimum: 1 },
+  description: '장소 id (양의 정수)',
+} satisfies ApiParamOptions;
 
 function toResponse(location: Location): LocationResponseDto {
   return {
@@ -49,6 +56,7 @@ function toResponse(location: Location): LocationResponseDto {
     address: location.address,
     latitude: location.latitude,
     longitude: location.longitude,
+    is_favorite: location.isFavorite,
   };
 }
 
@@ -147,11 +155,7 @@ export class LocationsController {
     description:
       '이 장소를 쓰던 영업 세션은 location_id 만 비워지고 위치 이름·좌표는 남는다.',
   })
-  @ApiParam({
-    name: 'locationId',
-    schema: { type: 'integer', minimum: 1 },
-    description: '장소 id (양의 정수)',
-  })
+  @ApiParam(LOCATION_ID_PARAM)
   @ApiNoContentResponse({ description: '삭제 완료' })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
@@ -181,5 +185,52 @@ export class LocationsController {
     locationId: number,
   ): Promise<void> {
     await this.locationsService.remove(foodTruckId, user.id, locationId);
+  }
+
+  @Patch(':locationId/favorite')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '자주 가는 장소 고정 토글 (LOCATION-5)',
+    description:
+      '장소를 목록 맨 위에 고정(true)하거나 해제(false)한다. 같은 값으로 다시 보내도 200 이다(멱등). 바뀐 장소 전체를 돌려준다.',
+  })
+  @ApiParam(LOCATION_ID_PARAM)
+  @ApiOkResponse({ type: LocationResponseDto, description: '변경 완료' })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      'foodTruckId·locationId 가 양의 정수가 아니거나, is_favorite 가 없거나 boolean 이 아님',
+  })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: UNAUTHORIZED_DESCRIPTION,
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: FORBIDDEN_DESCRIPTION,
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: '푸드트럭이 없거나, 그 트럭의 장소가 아니거나 없음',
+  })
+  @ApiInternalServerErrorResponse({
+    type: ErrorResponseDto,
+    description: INTERNAL_DESCRIPTION,
+  })
+  async setFavorite(
+    @CurrentUser() user: User,
+    @PositiveIntParam('foodTruckId')
+    foodTruckId: number,
+    @PositiveIntParam('locationId')
+    locationId: number,
+    @Body() body: UpdateLocationFavoriteRequestDto,
+  ): Promise<LocationResponseDto> {
+    const location = await this.locationsService.setFavorite(
+      foodTruckId,
+      user.id,
+      locationId,
+      body.is_favorite,
+    );
+    return toResponse(location);
   }
 }

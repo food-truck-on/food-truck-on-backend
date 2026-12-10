@@ -334,6 +334,7 @@ function location(overrides: Partial<Location> = {}): Location {
     address: '행복아파트 정문 앞',
     latitude: 37.1,
     longitude: 127.1,
+    isFavorite: false,
     createdAt: new Date(),
     ...overrides,
   };

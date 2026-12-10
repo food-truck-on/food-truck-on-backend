@@ -112,6 +112,22 @@ describe('Locations (e2e)', () => {
     );
   }
 
+  function favorite(
+    truckId: number | string,
+    locationId: number | string,
+    body: unknown,
+    authorization?: string,
+  ) {
+    return withAuth(
+      request(app.getHttpServer())
+        .patch(
+          `/api/v1/food-trucks/${seg(truckId)}/locations/${seg(locationId)}/favorite`,
+        )
+        .send(body as object),
+      authorization,
+    );
+  }
+
   beforeAll(async () => {
     users = new InMemoryUsersRepository();
     foodTrucks = new InMemoryFoodTrucksRepository();
@@ -171,13 +187,14 @@ describe('Locations (e2e)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual([
-        { id: expect.any(Number), ...happy },
-        { id: expect.any(Number), ...park },
+        { id: expect.any(Number), ...happy, is_favorite: false },
+        { id: expect.any(Number), ...park, is_favorite: false },
       ]);
       expect(res.body[0].id).toBeLessThan(res.body[1].id);
       expect(Object.keys(res.body[0]).sort()).toEqual([
         'address',
         'id',
+        'is_favorite',
         'latitude',
         'longitude',
         'name',
@@ -203,9 +220,25 @@ describe('Locations (e2e)', () => {
       const res = await add(truckId, happy, bearer);
 
       expect(res.status).toBe(201);
-      expect(res.body).toEqual({ id: expect.any(Number), ...happy });
+      expect(res.body).toEqual({
+        id: expect.any(Number),
+        ...happy,
+        is_favorite: false,
+      });
       expect(locations.locations.get(res.body.id as number)?.foodTruckId).toBe(
         truckId,
+      );
+    });
+
+    it('새 장소는 고정하지 않은 상태이고, 본문의 is_favorite 는 무시한다', async () => {
+      const { bearer, truckId } = await owner();
+
+      const res = await add(truckId, { ...happy, is_favorite: true }, bearer);
+
+      expect(res.status).toBe(201);
+      expect(res.body.is_favorite).toBe(false);
+      expect(locations.locations.get(res.body.id as number)?.isFavorite).toBe(
+        false,
       );
     });
 
@@ -300,7 +333,9 @@ describe('Locations (e2e)', () => {
       expect(res.status).toBe(204);
       expect(res.text).toBe('');
       const after = await list(truckId, bearer).expect(200);
-      expect(after.body).toEqual([{ id: expect.any(Number), ...park }]);
+      expect(after.body).toEqual([
+        { id: expect.any(Number), ...park, is_favorite: false },
+      ]);
     });
 
     it('없는 장소면 404 NOT_FOUND', async () => {
@@ -334,7 +369,156 @@ describe('Locations (e2e)', () => {
     });
   });
 
-  describe('소유자 확인 (목록·추가·삭제 공통)', () => {
+  describe('PATCH /api/v1/food-trucks/:foodTruckId/locations/:locationId/favorite', () => {
+    it('true 로 고정하고 false 로 해제한다. 200 으로 바뀐 장소 전체를 돌려준다', async () => {
+      const { bearer, truckId } = await owner();
+      const created = await add(truckId, happy, bearer).expect(201);
+      const id = created.body.id as number;
+
+      const on = await favorite(truckId, id, { is_favorite: true }, bearer);
+
+      expect(on.status).toBe(200);
+      expect(on.body).toEqual({ id, ...happy, is_favorite: true });
+      expect(locations.locations.get(id)?.isFavorite).toBe(true);
+
+      const off = await favorite(truckId, id, { is_favorite: false }, bearer);
+
+      expect(off.status).toBe(200);
+      expect(off.body).toEqual({ id, ...happy, is_favorite: false });
+      expect(locations.locations.get(id)?.isFavorite).toBe(false);
+    });
+
+    it('같은 값으로 다시 보내도 200 이고 값은 그대로다(멱등)', async () => {
+      const { bearer, truckId } = await owner();
+      const created = await add(truckId, happy, bearer).expect(201);
+      const id = created.body.id as number;
+
+      await favorite(truckId, id, { is_favorite: true }, bearer).expect(200);
+      const again = await favorite(truckId, id, { is_favorite: true }, bearer);
+
+      expect(again.status).toBe(200);
+      expect(again.body.is_favorite).toBe(true);
+      const off = await favorite(truckId, id, { is_favorite: false }, bearer);
+      expect(off.status).toBe(200);
+      expect(off.body.is_favorite).toBe(false);
+    });
+
+    it('목록에 반영되고 정렬은 그대로 등록 순이다', async () => {
+      const { bearer, truckId } = await owner();
+      const first = await add(truckId, happy, bearer).expect(201);
+      const second = await add(truckId, park, bearer).expect(201);
+
+      await favorite(
+        truckId,
+        second.body.id as number,
+        { is_favorite: true },
+        bearer,
+      ).expect(200);
+      const res = await list(truckId, bearer).expect(200);
+
+      expect(res.body).toEqual([
+        { id: first.body.id, ...happy, is_favorite: false },
+        { id: second.body.id, ...park, is_favorite: true },
+      ]);
+    });
+
+    it('없는 장소면 404 NOT_FOUND', async () => {
+      const { bearer, truckId } = await owner();
+
+      const res = await favorite(truckId, 999, { is_favorite: true }, bearer);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual(errorBody('NOT_FOUND'));
+    });
+
+    it('내 트럭 경로로 다른 트럭의 장소를 고치려 하면 404, 장소는 그대로다', async () => {
+      const a = await owner('code-a', 'owner-a');
+      const b = await owner('code-b', 'owner-b');
+      const created = await add(a.truckId, happy, a.bearer).expect(201);
+      const id = created.body.id as number;
+
+      const res = await favorite(
+        b.truckId,
+        id,
+        { is_favorite: true },
+        b.bearer,
+      );
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual(errorBody('NOT_FOUND'));
+      expect(locations.locations.get(id)?.isFavorite).toBe(false);
+    });
+
+    it.each<[string, unknown]>([
+      ['본문 없음', {}],
+      ['is_favorite null', { is_favorite: null }],
+      ['is_favorite 문자열 "true"', { is_favorite: 'true' }],
+      ['is_favorite 숫자 1', { is_favorite: 1 }],
+      ['is_favorite 문자열 "false"', { is_favorite: 'false' }],
+    ])('%s 이면 400 BAD_REQUEST, 값을 바꾸지 않는다', async (_label, body) => {
+      const { bearer, truckId } = await owner();
+      const created = await add(truckId, happy, bearer).expect(201);
+      const id = created.body.id as number;
+
+      const res = await favorite(truckId, id, body, bearer);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(errorBody('BAD_REQUEST'));
+      expect(locations.locations.get(id)?.isFavorite).toBe(false);
+    });
+
+    it.each(INVALID_IDS)(':locationId 가 %s 이면 400', async (locationId) => {
+      const { bearer, truckId } = await owner();
+
+      const res = await favorite(
+        truckId,
+        locationId,
+        { is_favorite: true },
+        bearer,
+      );
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(errorBody('BAD_REQUEST'));
+    });
+
+    it('본문 검증이 소유자 확인보다 먼저다: 남의 트럭에 빈 본문이면 400', async () => {
+      const a = await owner('code-a', 'owner-a');
+      const b = await owner('code-b', 'owner-b');
+      const created = await add(a.truckId, happy, a.bearer).expect(201);
+
+      const res = await favorite(
+        a.truckId,
+        created.body.id as number,
+        {},
+        b.bearer,
+      );
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(errorBody('BAD_REQUEST'));
+    });
+
+    it('DB 오류면 500, 원문을 내보내지 않는다', async () => {
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const { bearer, truckId } = await owner();
+      const created = await add(truckId, happy, bearer).expect(201);
+      vi.spyOn(locations, 'setFavorite').mockRejectedValueOnce(
+        new Error('db down (secret detail)'),
+      );
+
+      const res = await favorite(
+        truckId,
+        created.body.id as number,
+        { is_favorite: true },
+        bearer,
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual(errorBody('INTERNAL_SERVER_ERROR'));
+      expect(JSON.stringify(res.body)).not.toContain('secret detail');
+    });
+  });
+
+  describe('소유자 확인 (목록·추가·삭제·고정 공통)', () => {
     it.each(INVALID_IDS)(
       ':foodTruckId 가 %s 이면 400 BAD_REQUEST',
       async (truckId) => {
@@ -344,6 +528,7 @@ describe('Locations (e2e)', () => {
           list(truckId, bearer),
           add(truckId, happy, bearer),
           remove(truckId, 1, bearer),
+          favorite(truckId, 1, { is_favorite: true }, bearer),
         ]);
 
         for (const res of results) {
@@ -370,6 +555,12 @@ describe('Locations (e2e)', () => {
         list(a.truckId, b.bearer),
         add(a.truckId, park, b.bearer),
         remove(a.truckId, created.body.id as number, b.bearer),
+        favorite(
+          a.truckId,
+          created.body.id as number,
+          { is_favorite: true },
+          b.bearer,
+        ),
       ]);
 
       for (const res of results) {
@@ -378,7 +569,11 @@ describe('Locations (e2e)', () => {
         expect(JSON.stringify(res.body)).not.toContain(happy.name);
       }
       expect([...locations.locations.values()]).toEqual([
-        expect.objectContaining({ id: created.body.id, ...happy }),
+        expect.objectContaining({
+          id: created.body.id,
+          ...happy,
+          isFavorite: false,
+        }),
       ]);
     });
 
@@ -390,6 +585,7 @@ describe('Locations (e2e)', () => {
         list(missing, bearer),
         add(missing, happy, bearer),
         remove(missing, 1, bearer),
+        favorite(missing, 1, { is_favorite: true }, bearer),
       ]);
 
       for (const res of results) {
@@ -399,7 +595,12 @@ describe('Locations (e2e)', () => {
     });
 
     it('Authorization 헤더가 없으면 401 UNAUTHORIZED', async () => {
-      const results = await Promise.all([list(1), add(1, happy), remove(1, 1)]);
+      const results = await Promise.all([
+        list(1),
+        add(1, happy),
+        remove(1, 1),
+        favorite(1, 1, { is_favorite: true }),
+      ]);
 
       for (const res of results) {
         expect(res.status).toBe(401);
@@ -500,7 +701,7 @@ describe('Locations (e2e)', () => {
     expect(res.body.id).toBe(truckId);
   });
 
-  it('Swagger 문서에 세 경로가 Bearer 인증과 명세의 응답 코드로 있다', async () => {
+  it('Swagger 문서에 네 경로가 Bearer 인증과 명세의 응답 코드로 있다', async () => {
     const res = await request(app.getHttpServer()).get('/api/docs-json');
 
     expect(res.status).toBe(200);
@@ -510,10 +711,15 @@ describe('Locations (e2e)', () => {
       res.body.paths[
         '/api/v1/food-trucks/{foodTruckId}/locations/{locationId}'
       ];
+    const favoriteItem =
+      res.body.paths[
+        '/api/v1/food-trucks/{foodTruckId}/locations/{locationId}/favorite'
+      ];
     const cases: [unknown, string[]][] = [
       [collection?.get, ['200', '400', '401', '403', '404', '500']],
       [collection?.post, ['201', '400', '401', '403', '404', '500']],
       [item?.delete, ['204', '400', '401', '403', '404', '500']],
+      [favoriteItem?.patch, ['200', '400', '401', '403', '404', '500']],
     ];
     for (const [operation, codes] of cases) {
       const op = operation as {
@@ -526,21 +732,23 @@ describe('Locations (e2e)', () => {
       expect(op.tags).toEqual(['Locations']);
       expect(Object.keys(op.responses).sort()).toEqual(codes);
     }
-    const params = (
-      item.delete.parameters as { name: string; in: string; schema: unknown }[]
-    ).filter((p) => p.in === 'path');
-    expect(params).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: 'foodTruckId',
-          schema: { type: 'integer', minimum: 1 },
-        }),
-        expect.objectContaining({
-          name: 'locationId',
-          schema: { type: 'integer', minimum: 1 },
-        }),
-      ]),
-    );
+    for (const operation of [item.delete, favoriteItem.patch]) {
+      const params = (
+        operation.parameters as { name: string; in: string; schema: unknown }[]
+      ).filter((p) => p.in === 'path');
+      expect(params).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'foodTruckId',
+            schema: { type: 'integer', minimum: 1 },
+          }),
+          expect.objectContaining({
+            name: 'locationId',
+            schema: { type: 'integer', minimum: 1 },
+          }),
+        ]),
+      );
+    }
     for (const operation of [collection.get, collection.post]) {
       const pathParams = (
         operation.parameters as { name: string; in: string; schema: unknown }[]
@@ -555,6 +763,12 @@ describe('Locations (e2e)', () => {
     const schema = res.body.components.schemas.CreateLocationRequestDto;
     expect(schema.required).toEqual(
       expect.arrayContaining(['name', 'address', 'latitude', 'longitude']),
+    );
+    expect(
+      res.body.components.schemas.UpdateLocationFavoriteRequestDto.required,
+    ).toEqual(['is_favorite']);
+    expect(res.body.components.schemas.LocationResponseDto.required).toContain(
+      'is_favorite',
     );
   });
 });

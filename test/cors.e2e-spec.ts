@@ -1,9 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import request from 'supertest';
 import { vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
-import { setupApp } from '../src/app.setup.js';
+import { CORS_METHODS, setupApp } from '../src/app.setup.js';
 import { CustomerRepository } from '../src/customer/customer.repository.js';
 import { InMemoryCustomerRepository } from './support/customer-fakes.js';
 import { InMemoryFoodTrucksRepository } from './support/food-truck-fakes.js';
@@ -71,7 +72,7 @@ describe('CORS (e2e)', () => {
     expect(res.status).toBe(204);
     expect(res.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN);
     expect(res.headers['access-control-allow-methods']).toBe(
-      'GET,POST,PUT,DELETE',
+      'GET,POST,PUT,PATCH,DELETE',
     );
     const allowedHeaders = String(
       res.headers['access-control-allow-headers'],
@@ -80,6 +81,55 @@ describe('CORS (e2e)', () => {
     expect(allowedHeaders).toContain('content-type');
     expect(res.headers['access-control-max-age']).toBe('600');
     expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('허용 출처의 PATCH preflight(장소 고정 토글) 는 204 와 PATCH 를 허용 메서드로 답한다', async () => {
+    const res = await request(app.getHttpServer())
+      .options('/api/v1/food-trucks/1/locations/1/favorite')
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Access-Control-Request-Method', 'PATCH')
+      .set('Access-Control-Request-Headers', 'authorization,content-type');
+
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN);
+    const allowedMethods = String(res.headers['access-control-allow-methods'])
+      .split(',')
+      .map((method) => method.trim());
+    expect(allowedMethods).toContain('PATCH');
+  });
+
+  it('컨트롤러 라우트가 쓰는 HTTP 메서드는 모두 CORS 허용 메서드에 들어 있다', () => {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder().build(),
+    );
+    const httpMethods = [
+      'get',
+      'post',
+      'put',
+      'patch',
+      'delete',
+      'options',
+      'head',
+      'trace',
+    ] as const;
+
+    const usedMethods = new Set<string>();
+    const missing: string[] = [];
+    for (const [path, pathItem] of Object.entries(document.paths)) {
+      for (const method of httpMethods) {
+        if (pathItem[method] === undefined) continue;
+        const upper = method.toUpperCase();
+        usedMethods.add(upper);
+        if (!CORS_METHODS.includes(upper)) {
+          missing.push(`${upper} ${path}`);
+        }
+      }
+    }
+
+    // 문서가 비어 통과하는 일을 막는다: PATCH 라우트(LOCATION-5)가 실제로 모여야 한다.
+    expect([...usedMethods]).toContain('PATCH');
+    expect(missing).toEqual([]);
   });
 
   it('목록의 다른 출처도 자기 출처로 허용된다', async () => {

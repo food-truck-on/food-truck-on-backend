@@ -26,10 +26,11 @@ export interface SetupAppOptions {
 }
 
 /**
- * CORS 허용 메서드. 컨트롤러가 실제로 쓰는 메서드만 둔다(PATCH 엔드포인트는 없다).
+ * CORS 허용 메서드. 컨트롤러가 실제로 쓰는 메서드만 둔다.
+ * 새 메서드를 쓰는 라우트를 추가하면 여기에도 넣는다(test/cors.e2e-spec.ts 가 확인한다).
  * preflight 용 OPTIONS 는 cors 미들웨어가 직접 204 로 답한다.
  */
-const CORS_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
+export const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 /** 프론트가 보내는 요청 헤더. 인증은 `Authorization: Bearer` 헤더로 하고 쿠키는 쓰지 않는다. */
 const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type'];
 /**

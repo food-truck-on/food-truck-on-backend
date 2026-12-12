@@ -60,3 +60,7 @@ _workspace/
 
 # 개인 Claude 설정
 .claude/settings.local.json
+
+# k6 부하테스트: 사장님 토큰 파일(비밀 값)과 결과 파일 (docs/LOAD_TEST.md)
+load/.tokens.json
+load/results/

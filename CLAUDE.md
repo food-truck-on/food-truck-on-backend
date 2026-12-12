@@ -20,6 +20,7 @@
 - 단위 테스트 : npm run test
 - 린트 검증 : npm run lint
 - 타입 검사 : npm run typecheck
+- 부하테스트 : npm run load:tokens (사장님 토큰 발급), npm run load:smoke (손님 흐름 smoke). 나머지 프로필·시나리오는 docs/LOAD_TEST.md
 
 ## 4. 규칙
 
@@ -47,6 +48,7 @@
 - BRANCH_CONVENTION : docs/BRANCH_CONVENTION.md
 - SEED : docs/SEED.md (초반에 비어 있는 DB를 채우는 시드 데이터 규칙. 시드 관련 작업은 이 문서를 따른다)
 - DB 마이그레이션 : supabase/migrations/ (Supabase SQL 편집기 또는 supabase db push 로 적용)
+- LOAD_TEST : docs/LOAD_TEST.md (k6 부하테스트 준비·실행·합격 기준. 스테이징에서만 실행한다)
 
 
 

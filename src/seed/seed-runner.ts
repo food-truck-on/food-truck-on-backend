@@ -63,7 +63,10 @@ function requireEnv(env: NodeJS.ProcessEnv, key: string): string {
  * 운영 프로젝트에 실수로 넣지 않기 위한 확인. `SEED_TARGET_HOST` 가 `SUPABASE_URL` 의 호스트(포트 포함)와
  * 대소문자를 무시하고 정확히 같아야 한다. 메시지에는 호스트 값을 넣지 않는다.
  */
-function assertTargetHost(env: NodeJS.ProcessEnv, supabaseHost: string): void {
+export function assertTargetHost(
+  env: NodeJS.ProcessEnv,
+  supabaseHost: string,
+): void {
   const target = env.SEED_TARGET_HOST;
   if (isBlank(target)) {
     throw new SeedConfigError(
@@ -77,7 +80,7 @@ function assertTargetHost(env: NodeJS.ProcessEnv, supabaseHost: string): void {
   }
 }
 
-function parseSupabaseUrl(env: NodeJS.ProcessEnv): {
+export function parseSupabaseUrl(env: NodeJS.ProcessEnv): {
   url: string;
   host: string;
 } {
